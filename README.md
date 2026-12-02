@@ -37,7 +37,8 @@ Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
 ### Next step ⏳ Barrels (deadline: 6 Dec)
 
-The inverted index (done) is one big file, `inverted.bin`, with the lists of all 221,742
+The inverted index (done) is one big file, `inverted.bin`, with   
+the lists of all 221,742
 words in wordID order. Barrels split it into smaller files, each holding the lists of one
 **range of wordIDs**:
 
@@ -76,18 +77,43 @@ The work is split into 3 parts, done **one after the other**: each part starts f
 code the previous member merged into `main`. Aizaz starts first.
 
 ```
-Part A (Aizaz)  ->  Part B (Umar)  ->  Part C (Tahreem)
-build barrels       read barrels +     check in build_index + measure
-                    unit tests         on full dataset + README
+Part A (Aizaz) ✅  ->  Part B (Umar) ⏳  ->  Part C (Tahreem)
+build barrels          read barrels +        check in build_index + measure
+                       unit tests            on full dataset + README
 ```
 
-| Order | Member | Part | Files | Done when |
-|---|---|---|---|---|
-| 1st | M. Aizaz Wajid | A: build the barrels | `include/barrels.h`, `src/barrels.cpp`, `CMakeLists.txt` | `build_index` writes the barrel files for the sample |
-| 2nd | Umar Hayat Ali | B: read the barrels and test | `include/barrels.h`, `src/barrels.cpp`, `tests/test_barrels.cpp`, `CMakeLists.txt` | `ctest` passes 5 of 5 |
-| 3rd | Tahreem Zafar | C: check, measure, document | `src/build_index.cpp`, `README.md` | 5 × `CHECK OK` on the full dataset, README updated |
+| Order | Member | Part | Files | Done when | Status |
+|---|---|---|---|---|---|
+| 1st | M. Aizaz Wajid | A: build the barrels | `include/barrels.h`, `src/barrels.cpp`, `CMakeLists.txt` | `build_index` writes the barrel files for the sample | ✅ Done (in `main`) |
+| 2nd | Umar Hayat Ali | B: read the barrels and test | `include/barrels.h`, `src/barrels.cpp`, `tests/test_barrels.cpp`, `CMakeLists.txt` | `ctest` passes 5 of 5 | ⏳ Next: can start now |
+| 3rd | Tahreem Zafar | C: check, measure, document | `src/build_index.cpp`, `README.md` | 5 × `CHECK OK` on the full dataset, README updated | Waiting for Part B |
 
-#### Part A: build the barrels (M. Aizaz Wajid, first)
+#### Part A: build the barrels (M. Aizaz Wajid, first) ✅ Done
+
+**Status:** finished and merged into `main`. What is there now:
+
+- `include/barrels.h`: the file layout below, the constants `BARREL_MAGIC`,
+  `BARREL_TABLE_MAGIC`, `BARREL_HEADER_BYTES` (16), the helpers
+  `barrelPath(dir, n)` (→ `dir/barrel_NNN.bin`) and `barrelTablePath(dir)`
+  (→ `dir/barrels.bin`), and `buildBarrels(...)` with `BarrelBuildStats`.
+- `src/barrels.cpp`: `buildBarrels` as described in the steps below. It also checks that
+  `inverted.bin` and `inverted_off.bin` belong together, and deletes old `barrel_*.bin`
+  files first, so no stale barrel from an earlier build is left behind.
+- `build_index` builds the barrels after the inverted index (target 32 MB) and prints a
+  `Barrels` block: number of barrels, words, smallest / largest barrel, build time.
+- Tested on the sample (4 MB of lists, so 1 barrel) and, outside the repository, with
+  small targets (17, 5 and 1 barrels): every word's list in its barrel is byte-for-byte
+  the same as in `inverted.bin`, the barrels cover all wordIDs with no gap or overlap, and
+  a list bigger than the target (`the`) gets its own barrel.
+- Not run yet on the full dataset (that is step 2 of Part C).
+
+**For Umar (Part B):** `git switch main`, `git pull`, `cmake --build build`. To read word
+`w`: look up `(barrel, offset)` in `barrels.bin`, open `barrelPath(dir, barrel)`, jump to
+`offset` and read the list exactly like `InvertedIndexReader` reads one record
+(`[wordID] [numDocs]`, then `[docID] [numHits] [hit] ...`). The offset already includes
+the 16-byte barrel header.
+
+Steps that were done:
 
 1. In `include/barrels.h`, decide and document the **file layout** (in the same comment
    style as `inverted_index.h`):
@@ -336,9 +362,11 @@ DSA-Project/
     lexicon.h               lexicon
     forward_index.h         forward index
     inverted_index.h        inverted index
+    barrels.h               barrels (inverted index split by wordID range)
   src/
     build_index.cpp         main program: builds and checks all index files
-    docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp
+    docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
+    barrels.cpp
   tests/
     test_tokenizer.cpp, test_lexicon.cpp, test_forward_index.cpp, test_inverted_index.cpp
   third_party/
