@@ -41,6 +41,7 @@ add_executable(build_index
     src/lexicon.cpp
     src/forward_index.cpp
     src/inverted_index.cpp
+    src/barrels.cpp
 )
 
 # Unit tests.

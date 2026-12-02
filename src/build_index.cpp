@@ -10,7 +10,7 @@
 //   Task 5  lexicon         -> lexicon.bin,  lexicon.txt
 //   Task 6  forward index   -> forward.bin, forward_off.bin, forward.txt
 //   Task 7  inverted index  -> inverted.bin, inverted_off.bin, inverted.txt
-// Coming next: barrels.
+//   Task 8  barrels         -> barrel_NNN.bin, barrels.bin   (check: coming in Part C)
 //
 // Usage:
 //   build_index <cases.jsonl> [output folder]
@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "barrels.h"
 #include "docindex.h"
 #include "forward_index.h"
 #include "inverted_index.h"
@@ -555,6 +556,20 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // Task 8: split the inverted index into barrels (ranges of wordIDs).
+    const uint64_t BARREL_TARGET_BYTES = 32ull << 20;   // about 32 MB per barrel
+    BarrelBuildStats barrelStats;
+    auto barrelStart = std::chrono::steady_clock::now();
+    {
+        std::string error;
+        if (!buildBarrels(invBin, invOff, outDir, BARREL_TARGET_BYTES, barrelStats, error)) {
+            std::cerr << "Error: barrels: " << error << "\n";
+            return 1;
+        }
+    }
+    double barrelSeconds = std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - barrelStart).count();
+
     double seconds = std::chrono::duration<double>(
                          std::chrono::steady_clock::now() - start).count();
 
@@ -595,6 +610,17 @@ int main(int argc, char* argv[]) {
     std::cout << "  " << invBin << " : " << fs::file_size(invBin) << " bytes\n";
     std::cout << "  " << invOff << " : " << fs::file_size(invOff) << " bytes\n";
     std::cout << "  " << invTxt << " : first " << INVERTED_TEXT_WORDS << " words only\n";
+
+    std::cout << "\nBarrels\n";
+    std::cout << "  barrels          : " << barrelStats.numBarrels << " (target "
+              << (BARREL_TARGET_BYTES >> 20) << " MB each)\n";
+    std::cout << "  words            : " << barrelStats.numWords << ", at most "
+              << barrelStats.widestBarrel << " in one barrel\n";
+    std::cout << "  list bytes       : " << barrelStats.totalListBytes << " (smallest barrel "
+              << barrelStats.smallestBarrel << ", largest " << barrelStats.largestBarrel << ")\n";
+    std::cout << "  build time       : " << barrelSeconds << " s\n";
+    std::cout << "  " << barrelTablePath(outDir) << " : "
+              << fs::file_size(barrelTablePath(outDir)) << " bytes\n";
 
     std::cout << "\nChecks\n";
     if (docIndex.size() == 0) return 1;
