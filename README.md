@@ -70,6 +70,84 @@ Files to add, following the pattern of the finished parts:
 this README. `InvertedIndexReader` (`include/inverted_index.h`) already reads one list or
 all lists in order and can be reused.
 
+### Who does what (barrels)
+
+The work is split into 3 parts, done **one after the other**: each part starts from the
+code the previous member merged into `main`. Aizaz starts first.
+
+```
+Part A (Aizaz)  ->  Part B (Umar)  ->  Part C (Tahreem)
+build barrels       read barrels +     check in build_index + measure
+                    unit tests         on full dataset + README
+```
+
+| Order | Member | Part | Files | Done when |
+|---|---|---|---|---|
+| 1st | M. Aizaz Wajid | A: build the barrels | `include/barrels.h`, `src/barrels.cpp`, `CMakeLists.txt` | `build_index` writes the barrel files for the sample |
+| 2nd | Umar Hayat Ali | B: read the barrels and test | `include/barrels.h`, `src/barrels.cpp`, `tests/test_barrels.cpp`, `CMakeLists.txt` | `ctest` passes 5 of 5 |
+| 3rd | Tahreem Zafar | C: check, measure, document | `src/build_index.cpp`, `README.md` | 5 × `CHECK OK` on the full dataset, README updated |
+
+#### Part A: build the barrels (M. Aizaz Wajid, first)
+
+1. In `include/barrels.h`, decide and document the **file layout** (in the same comment
+   style as `inverted_index.h`):
+   - `barrel_NNN.bin`: `["BARL"] [barrel number] [first wordID] [number of words]`, then
+     the lists exactly as in `inverted.bin` (`[wordID] [numDocs]` ...).
+   - `barrels.bin` (the lookup table): `["BTBL"] [number of barrels] [number of words]`,
+     then for every barrel `[first wordID] [last wordID]`, then for every word
+     `[barrel number] [offset in that barrel]` (8-byte offset).
+2. Write `buildBarrels(invBin, invOff, outDir, targetBarrelBytes, stats, error)`:
+   - Load `inverted_off.bin`. The size of word `w`'s list is `offset[w+1] - offset[w]`
+     (the last word ends at the end of the file).
+   - Walk the words in wordID order and start a new barrel when the current one would grow
+     past `targetBarrelBytes` (start with 32 MB, so about 20 barrels). A word bigger than
+     the target gets a barrel of its own (the same rule as the inverted index batches).
+   - Copy the bytes of each barrel's lists from `inverted.bin` in blocks (e.g. 4 MB); never
+     load the whole file.
+   - Write `barrels.bin`. Return stats: number of barrels, smallest / largest barrel size.
+3. Call `buildBarrels` from `src/build_index.cpp` after the inverted index (just the call
+   and printing the stats; the check is Part C), and add `src/barrels.cpp` to `build_index`
+   in `CMakeLists.txt`.
+4. Run `build/build_index sample/sample.jsonl index_sample` and look at the barrel files.
+   Merge into `main` and tell Umar.
+
+#### Part B: read the barrels and unit tests (Umar Hayat Ali, second)
+
+1. Add `class BarrelReader` to `barrels.h` / `barrels.cpp`:
+   - `open(dir)` loads `barrels.bin` only (small).
+   - `read(wordID, PostingList& list)` looks up (barrel, offset), opens that barrel file
+     (keep the last opened barrel open, so many words from the same barrel are fast), jumps
+     to the offset and reads the list. It returns the same `PostingList` as
+     `InvertedIndexReader::read`, so the search code later does not care which one it uses.
+   - `barrelOf(wordID)` and `numBarrels()` for the tests and the check.
+2. Write `tests/test_barrels.cpp` (same style as `test_inverted_index.cpp`) on a few small
+   cases:
+   - every word's list read through `BarrelReader` equals the list from `InvertedIndexReader`,
+   - a tiny target (1 byte) gives one barrel per word, a huge target gives one barrel, and
+     both read back the same lists,
+   - barrels cover all wordIDs with no gap or overlap, in order,
+   - a word bigger than the target gets its own barrel,
+   - a wordID outside the range returns `false`.
+3. Add `test_barrels` to `CMakeLists.txt` (executable, `-static`, `add_test`).
+   `ctest --test-dir build` must pass 5 of 5. Merge into `main` and tell Tahreem.
+
+#### Part C: check, measure and document (Tahreem Zafar, third)
+
+1. In `src/build_index.cpp` add `checkBarrels(...)` and print
+   `CHECK OK: barrels ...` (or `CHECK FAILED: ...`), like the other checks:
+   - for **every** word, the list from `BarrelReader` is identical to the list from
+     `InvertedIndexReader` (read `inverted.bin` in order with `next`, it is faster),
+   - barrels cover wordIDs 0 ... last with no gap or overlap,
+   - the sum of all barrel sizes (without headers) equals the size of `inverted.bin`
+     (without its header).
+2. Build on the full dataset (Step 7) and write down: number of barrels, smallest and
+   largest barrel, build time of the barrels, peak memory, and the time to read one word
+   (e.g. `negligence`) from its barrel versus from `inverted.bin`.
+3. Update this README: a new section **7. Barrels** in Part 3 (what it is, how it is done,
+   commands, result table with the numbers from step 2), the expected output in Steps 5 and
+   7 (5 × `CHECK OK`), the project structure, the Done table, and the Next step (search).
+   Merge into `main`.
+
 ### Left (later deadlines)
 
 | Part | Requirement from the course description | Deadline |
