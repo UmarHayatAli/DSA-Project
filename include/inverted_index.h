@@ -87,6 +87,11 @@ bool buildInvertedIndex(ForwardIndexReader& forward, const Lexicon& lex,
 
 // ----- reading (used by the checks, the tests and later the search) -----
 
+// Read one list ([wordID] [numDocs], then [docID] [numHits] [hit] ... per case)
+// from the current position of `in`. Shared by InvertedIndexReader and
+// BarrelReader (barrels.h), because barrels store the lists in the same format.
+bool readPostingList(std::istream& in, PostingList& list);
+
 class InvertedIndexReader {
 public:
     // Open inverted.bin and load the offset table.

@@ -204,18 +204,19 @@ bool InvertedIndexReader::open(const std::string& binPath, const std::string& of
     return true;
 }
 
-// Read one list at the current file position.
+// Read one list at the current position of `in`.
 // The hits are read as one block of bytes (much faster than 4 bytes at a time).
-bool InvertedIndexReader::readRecord(PostingList& list) {
+// Also used by BarrelReader (barrels.cpp): barrels store lists in the same format.
+bool readPostingList(std::istream& in, PostingList& list) {
     uint32_t numDocs = 0;
-    if (!readU32(in_, list.wordID) || !readU32(in_, numDocs)) return false;
+    if (!readU32(in, list.wordID) || !readU32(in, numDocs)) return false;
     list.docs.resize(numDocs);
     std::string bytes;
     for (Posting& p : list.docs) {
         uint32_t numHits = 0;
-        if (!readU32(in_, p.docID) || !readU32(in_, numHits)) return false;
+        if (!readU32(in, p.docID) || !readU32(in, numHits)) return false;
         bytes.resize(static_cast<size_t>(numHits) * 4);
-        if (numHits > 0 && !in_.read(&bytes[0], static_cast<std::streamsize>(bytes.size()))) {
+        if (numHits > 0 && !in.read(&bytes[0], static_cast<std::streamsize>(bytes.size()))) {
             return false;
         }
         p.hits.resize(numHits);
@@ -226,6 +227,10 @@ bool InvertedIndexReader::readRecord(PostingList& list) {
         }
     }
     return true;
+}
+
+bool InvertedIndexReader::readRecord(PostingList& list) {
+    return readPostingList(in_, list);
 }
 
 bool InvertedIndexReader::read(uint32_t wordID, PostingList& list) {

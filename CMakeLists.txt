@@ -66,6 +66,14 @@ add_executable(test_inverted_index
     src/tokenizer.cpp
     src/lexicon.cpp
 )
+add_executable(test_barrels
+    tests/test_barrels.cpp
+    src/barrels.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+)
 
 # On Windows (MinGW), link the C++ runtime into the .exe so it runs
 # without needing extra DLL files next to it.
@@ -75,6 +83,7 @@ if(MINGW)
     target_link_options(test_lexicon PRIVATE -static)
     target_link_options(test_forward_index PRIVATE -static)
     target_link_options(test_inverted_index PRIVATE -static)
+    target_link_options(test_barrels PRIVATE -static)
 endif()
 
 # Lets us run all tests with the command:  ctest --test-dir build
@@ -83,3 +92,4 @@ add_test(NAME tokenizer COMMAND test_tokenizer)
 add_test(NAME lexicon COMMAND test_lexicon)
 add_test(NAME forward_index COMMAND test_forward_index)
 add_test(NAME inverted_index COMMAND test_inverted_index)
+add_test(NAME barrels COMMAND test_barrels)

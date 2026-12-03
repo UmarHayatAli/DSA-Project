@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------
 // barrels.cpp
 //
-// Builds the BARRELS from the inverted index (see barrels.h for the idea
-// and the file layout).
+// Builds the BARRELS from the inverted index, and reads them back
+// (see barrels.h for the idea and the file layout).
 // ---------------------------------------------------------------
 
 #include "barrels.h"
@@ -197,4 +197,93 @@ bool buildBarrels(const std::string& invBin, const std::string& invOff, const st
     stats.numBarrels = static_cast<uint32_t>(barrels.size());
     stats.numWords = numWords;
     return true;
+}
+
+// ---------------------------------------------------------------
+// Reader
+// ---------------------------------------------------------------
+
+bool BarrelReader::open(const std::string& dir) {
+    close();
+    dir_ = dir;
+    first_.clear();
+    last_.clear();
+    barrelOf_.clear();
+    offset_.clear();
+
+    std::ifstream table(barrelTablePath(dir), std::ios::binary);
+    uint32_t magic = 0, numBarrels = 0, numWords = 0;
+    if (!table || !readU32(table, magic) || magic != BARREL_TABLE_MAGIC ||
+        !readU32(table, numBarrels) || !readU32(table, numWords)) {
+        return false;
+    }
+
+    // Barrel ranges: must cover 0 ... numWords-1 in order, with no gap or overlap.
+    first_.resize(numBarrels);
+    last_.resize(numBarrels);
+    uint32_t expectedFirst = 0;
+    for (uint32_t b = 0; b < numBarrels; b++) {
+        if (!readU32(table, first_[b]) || !readU32(table, last_[b]) ||
+            first_[b] != expectedFirst || last_[b] < first_[b] || last_[b] >= numWords) {
+            first_.clear();
+            last_.clear();
+            return false;
+        }
+        expectedFirst = last_[b] + 1;
+    }
+    if (expectedFirst != numWords) {          // the last barrel must end at the last word
+        first_.clear();
+        last_.clear();
+        return false;
+    }
+
+    // Per word: its barrel (must be the barrel whose range contains it) and its offset.
+    barrelOf_.resize(numWords);
+    offset_.resize(numWords);
+    for (uint32_t w = 0; w < numWords; w++) {
+        uint32_t b = 0;
+        uint64_t off = 0;
+        if (!readU32(table, b) || !readU64(table, off) || b >= numBarrels ||
+            w < first_[b] || w > last_[b] || off < BARREL_HEADER_BYTES) {
+            first_.clear();
+            last_.clear();
+            barrelOf_.clear();
+            offset_.clear();
+            return false;
+        }
+        barrelOf_[w] = b;
+        offset_[w] = off;
+    }
+    return true;
+}
+
+void BarrelReader::close() {
+    if (file_.is_open()) file_.close();
+    file_.clear();
+    openBarrel_ = UINT32_MAX;
+}
+
+// Open one barrel file and check that its header matches the lookup table.
+bool BarrelReader::openBarrel(uint32_t barrel) {
+    close();
+    file_.open(barrelPath(dir_, barrel), std::ios::binary);
+    uint32_t magic = 0, number = 0, first = 0, words = 0;
+    if (!file_ || !readU32(file_, magic) || !readU32(file_, number) ||
+        !readU32(file_, first) || !readU32(file_, words) || magic != BARREL_MAGIC ||
+        number != barrel || first != first_[barrel] ||
+        words != last_[barrel] - first_[barrel] + 1) {
+        close();
+        return false;
+    }
+    openBarrel_ = barrel;
+    return true;
+}
+
+bool BarrelReader::read(uint32_t wordID, PostingList& list) {
+    if (wordID >= barrelOf_.size()) return false;
+    uint32_t barrel = barrelOf_[wordID];
+    if (barrel != openBarrel_ && !openBarrel(barrel)) return false;
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(offset_[wordID]));   // jump straight to the list
+    return readPostingList(file_, list) && list.wordID == wordID;
 }

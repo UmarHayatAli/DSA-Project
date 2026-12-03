@@ -38,12 +38,22 @@
 //     for every barrel:  [first wordID] [last wordID]
 //     for every word:    [barrel number] [byte offset of its list in that barrel, u64]
 //
-// Reading the barrels (BarrelReader) is Part B of the barrels work.
+// HOW IT IS READ (BarrelReader, below):
+//   open() loads only barrels.bin (12 bytes per word, about 2.7 MB for the
+//   full dataset). read(wordID) looks up (barrel, offset), opens that barrel
+//   file, jumps to the offset and reads the list. The last opened barrel stays
+//   open, so reading many words from the same barrel does not reopen the file.
+//   It returns the same PostingList as InvertedIndexReader::read, so the
+//   search code does not care which of the two it uses.
 // ---------------------------------------------------------------
 #pragma once
 
 #include <cstdint>
+#include <fstream>
 #include <string>
+#include <vector>
+
+#include "inverted_index.h"
 
 static const uint32_t BARREL_MAGIC = 0x4C524142;         // the letters "BARL"
 static const uint32_t BARREL_TABLE_MAGIC = 0x4C425442;   // the letters "BTBL"
@@ -74,3 +84,41 @@ struct BarrelBuildStats {
 // written, or inverted.bin and inverted_off.bin do not belong together.
 bool buildBarrels(const std::string& invBin, const std::string& invOff, const std::string& outDir,
                   uint64_t targetBarrelBytes, BarrelBuildStats& stats, std::string& error);
+
+// ----- reading (used by the check, the tests and later the search) -----
+
+class BarrelReader {
+public:
+    // Load the lookup table <dir>/barrels.bin. The barrel files themselves are
+    // opened only when a word is read. Returns false if the table is missing,
+    // too short, or its barrel ranges do not cover the wordIDs 0, 1, 2, ...
+    // in order without gaps.
+    bool open(const std::string& dir);
+
+    // Close the barrel file that is currently open (so it can be deleted on Windows).
+    void close();
+
+    // Read the list of one word from its barrel. Returns false if the wordID
+    // does not exist, the barrel file is missing or does not belong to this
+    // table (wrong header), or the list cannot be read.
+    bool read(uint32_t wordID, PostingList& list);
+
+    size_t size() const { return barrelOf_.size(); }          // number of words
+    uint32_t numBarrels() const { return static_cast<uint32_t>(first_.size()); }
+
+    // Which barrel holds a word, and which words a barrel holds (first ... last).
+    // Only valid for wordID < size() and barrel < numBarrels().
+    uint32_t barrelOf(uint32_t wordID) const { return barrelOf_[wordID]; }
+    uint32_t firstWord(uint32_t barrel) const { return first_[barrel]; }
+    uint32_t lastWord(uint32_t barrel) const { return last_[barrel]; }
+
+private:
+    bool openBarrel(uint32_t barrel);
+
+    std::string dir_;
+    std::vector<uint32_t> first_, last_;     // word range of every barrel
+    std::vector<uint32_t> barrelOf_;         // barrelOf_[wordID] = its barrel
+    std::vector<uint64_t> offset_;           // offset_[wordID] = where its list starts in that barrel
+    std::ifstream file_;                     // the barrel file that is open now
+    uint32_t openBarrel_ = UINT32_MAX;       // its number (UINT32_MAX = none)
+};
