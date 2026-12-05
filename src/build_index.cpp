@@ -10,15 +10,17 @@
 //   Task 5  lexicon         -> lexicon.bin,  lexicon.txt
 //   Task 6  forward index   -> forward.bin, forward_off.bin, forward.txt
 //   Task 7  inverted index  -> inverted.bin, inverted_off.bin, inverted.txt
-//   Task 8  barrels         -> barrel_NNN.bin, barrels.bin   (check: coming in Part C)
+//   Task 8  barrels         -> barrel_NNN.bin, barrels.bin
 //
 // Usage:
-//   build_index <cases.jsonl> [output folder]
+//   build_index <cases.jsonl> [output folder] [barrel size in MB, default 32]
 //   e.g. build_index sample/sample.jsonl index_sample
+//        build_index sample/sample.jsonl index_sample 1    (several small barrels)
 // ---------------------------------------------------------------
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -410,6 +412,141 @@ static bool checkInvertedIndex(const Lexicon& lex, size_t numDocs, const std::st
     return true;
 }
 
+static bool samePostingList(const PostingList& a, const PostingList& b) {
+    if (a.wordID != b.wordID || a.docs.size() != b.docs.size()) return false;
+    for (size_t i = 0; i < a.docs.size(); i++) {
+        if (a.docs[i].docID != b.docs[i].docID || a.docs[i].hits != b.docs[i].hits) return false;
+    }
+    return true;
+}
+
+static double millisecondsSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+// ---------------------------------------------------------------
+// Check of the barrels:
+//  1. barrels.bin opens with one entry per word, and the barrels cover
+//     wordIDs 0 ... last in order, with no gap and no overlap,
+//  2. every barrel that holds several words stays within the target size
+//     (only a single word with a bigger list may have a barrel of its own),
+//  3. all barrel files together (without their 16-byte headers) are exactly
+//     as big as inverted.bin (without its 8-byte header): nothing lost or doubled,
+//  4. for EVERY word, the list read from its barrel is identical to its list
+//     in inverted.bin,
+//  5. for the last, middle and first word and the word with the longest list:
+//     jump straight to it (out of order, so barrel files are switched) and
+//     print its barrel and how long the read took.
+// ---------------------------------------------------------------
+static bool checkBarrels(const Lexicon& lex, const std::string& dir, const std::string& invBin,
+                         const std::string& invOff, uint64_t targetBytes) {
+    BarrelReader barrels;
+    InvertedIndexReader inv;
+    if (!barrels.open(dir) || barrels.size() != lex.size()) {
+        std::cout << "  CHECK FAILED: could not open " << barrelTablePath(dir) << " correctly\n";
+        return false;
+    }
+    if (!inv.open(invBin, invOff) || inv.size() != lex.size()) {
+        std::cout << "  CHECK FAILED: could not open " << invBin << " correctly\n";
+        return false;
+    }
+
+    // 1-3: ranges, sizes.
+    uint32_t expectedFirst = 0;
+    uint64_t barrelListBytes = 0;
+    for (uint32_t b = 0; b < barrels.numBarrels(); b++) {
+        uint32_t first = barrels.firstWord(b), last = barrels.lastWord(b);
+        if (first != expectedFirst || last < first) {
+            std::cout << "  CHECK FAILED: barrel " << b
+                      << " does not start right after the previous barrel\n";
+            return false;
+        }
+        for (uint32_t w = first; w <= last; w++) {
+            if (barrels.barrelOf(w) != b) {
+                std::cout << "  CHECK FAILED: wordID " << w << " is in the range of barrel " << b
+                          << " but the table says barrel " << barrels.barrelOf(w) << "\n";
+                return false;
+            }
+        }
+        std::error_code ec;
+        uint64_t fileBytes = fs::file_size(barrelPath(dir, b), ec);
+        if (ec || fileBytes < BARREL_HEADER_BYTES) {
+            std::cout << "  CHECK FAILED: " << barrelPath(dir, b) << " is missing or too short\n";
+            return false;
+        }
+        uint64_t listBytes = fileBytes - BARREL_HEADER_BYTES;
+        if (last > first && listBytes > targetBytes) {
+            std::cout << "  CHECK FAILED: barrel " << b << " holds " << (last - first + 1)
+                      << " words but is bigger than the target\n";
+            return false;
+        }
+        barrelListBytes += listBytes;
+        expectedFirst = last + 1;
+    }
+    if (expectedFirst != lex.size()) {
+        std::cout << "  CHECK FAILED: the barrels do not cover all " << lex.size() << " words\n";
+        return false;
+    }
+    uint64_t invListBytes = fs::file_size(invBin) - 8;
+    if (barrelListBytes != invListBytes) {
+        std::cout << "  CHECK FAILED: the barrels hold " << barrelListBytes
+                  << " bytes of lists, inverted.bin holds " << invListBytes << "\n";
+        return false;
+    }
+
+    // 4: every list, in wordID order (inverted.bin is read from start to end).
+    PostingList fromBarrel, fromInverted;
+    inv.rewind();
+    for (uint32_t w = 0; w < lex.size(); w++) {
+        if (!inv.next(fromInverted)) {
+            std::cout << "  CHECK FAILED: could not read the list of wordID " << w << " from "
+                      << invBin << "\n";
+            return false;
+        }
+        if (!barrels.read(w, fromBarrel)) {
+            std::cout << "  CHECK FAILED: could not read wordID " << w << " from barrel "
+                      << barrels.barrelOf(w) << "\n";
+            return false;
+        }
+        if (!samePostingList(fromBarrel, fromInverted)) {
+            std::cout << "  CHECK FAILED: the list of \"" << lex.get(w).word
+                      << "\" in its barrel differs from inverted.bin\n";
+            return false;
+        }
+    }
+
+    // 5: random access, with timing.
+    uint32_t n = static_cast<uint32_t>(lex.size());
+    uint32_t longest = 0;
+    for (uint32_t w = 1; w < n; w++) {
+        if (postingListBytes(lex.get(w).df, lex.get(w).cf) >
+            postingListBytes(lex.get(longest).df, lex.get(longest).cf)) {
+            longest = w;
+        }
+    }
+    std::vector<uint32_t> samples;
+    if (n > 0) samples = {n - 1, n / 2, 0, longest};   // out of order on purpose (switches barrels)
+    for (uint32_t w : samples) {
+        auto t = std::chrono::steady_clock::now();
+        bool ok = barrels.read(w, fromBarrel);
+        double barrelMs = millisecondsSince(t);
+        t = std::chrono::steady_clock::now();
+        ok = ok && inv.read(w, fromInverted);
+        double invMs = millisecondsSince(t);
+        if (!ok || !samePostingList(fromBarrel, fromInverted)) {
+            std::cout << "  CHECK FAILED: jumping to wordID " << w << " gives a different list\n";
+            return false;
+        }
+        std::cout << "  wordID " << w << " \"" << lex.get(w).word << "\" -> barrel "
+                  << barrels.barrelOf(w) << ", " << fromBarrel.docs.size()
+                  << " cases, read in " << barrelMs << " ms (from inverted.bin: " << invMs
+                  << " ms)\n";
+    }
+    std::cout << "  CHECK OK: barrels cover every wordID once, each shared barrel is within the "
+                 "target, sizes add up to inverted.bin, every list is identical to inverted.bin\n";
+    return true;
+}
+
 // Print the most frequent words (by cf), to see that the counts make sense.
 static void printTopWords(const Lexicon& lex, size_t howMany) {
     std::vector<uint32_t> ids(lex.size());
@@ -427,11 +564,25 @@ static void printTopWords(const Lexicon& lex, size_t howMany) {
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        std::cerr << "Usage: build_index <cases.jsonl> [output folder]\n";
+        std::cerr << "Usage: build_index <cases.jsonl> [output folder] [barrel size in MB, default 32]\n";
         return 1;
     }
     std::string inputPath = argv[1];
     std::string outDir = (argc > 2) ? argv[2] : "index";
+
+    // Target size of one barrel. 32 MB gives about 20 barrels for the full dataset;
+    // a smaller value (e.g. 1) shows several barrels on the 200-case sample.
+    uint64_t barrelMB = 32;
+    if (argc > 3) {
+        char* end = nullptr;
+        unsigned long value = std::strtoul(argv[3], &end, 10);
+        if (end == argv[3] || *end != '\0' || value < 1 || value > 4096) {
+            std::cerr << "Error: barrel size must be a whole number of MB from 1 to 4096\n";
+            return 1;
+        }
+        barrelMB = value;
+    }
+    const uint64_t BARREL_TARGET_BYTES = barrelMB << 20;
 
     std::ifstream in(inputPath, std::ios::binary);   // binary: byte offsets must be exact
     if (!in) {
@@ -557,7 +708,6 @@ int main(int argc, char* argv[]) {
     }
 
     // Task 8: split the inverted index into barrels (ranges of wordIDs).
-    const uint64_t BARREL_TARGET_BYTES = 32ull << 20;   // about 32 MB per barrel
     BarrelBuildStats barrelStats;
     auto barrelStart = std::chrono::steady_clock::now();
     {
@@ -631,5 +781,6 @@ int main(int argc, char* argv[]) {
                             totalTokens)) {
         return 1;
     }
+    if (!checkBarrels(lexicon, outDir, invBin, invOff, BARREL_TARGET_BYTES)) return 1;
     return 0;
 }

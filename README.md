@@ -29,87 +29,71 @@ This README has three parts:
 | Lexicon | word → wordID, plus how often each word appears |
 | Forward index | case → its words and their positions |
 | Inverted index | word → the cases that contain it, with positions |
+| Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 
-**Part 1 (lexicon, forward index, inverted index) is complete** and tested on the full
-dataset: 4 test programs pass and all 4 index checks print `CHECK OK`.
+**Part 1 (lexicon, forward index, inverted index) and the barrels are complete** and tested
+on the full dataset: 5 test programs pass and all 5 index checks print `CHECK OK`.
 
 Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
-### Next step ⏳ Barrels (deadline: 6 Dec)
+### Next step ⏳ Search, autocomplete and semantic search (deadline: 16 Dec)
 
-The inverted index (done) is one big file, `inverted.bin` (650 MB), with the lists of all
-221,742 words in wordID order. Barrels split it into smaller files, each holding the lists
-of one **range of wordIDs**. A barrel is closed when it reaches about 32 MB, so the barrels
-have similar sizes even though some words (like "the") have very long lists:
+All index parts are done, so the next three parts only use finished code. They do not
+depend on each other, so **all three can be done at the same time**, one part per member,
+each on their own branch. Write your name in the table when you start.
 
-```
-inverted.bin:     word 0 ............................................ word 221741
-barrels:          barrel_000.bin | barrel_001.bin | ... | barrel_019.bin   (20 files, 17-36 MB each)
-barrels.bin:      lookup table: wordID -> (barrel number, where its list starts in that barrel)
-```
-
-A search then opens only the barrel that holds a word, never the whole index. This is the
-*Barrels* idea from the Google paper. It also prepares for adding new cases (16 Dec): a new
-case only changes the barrels of its words.
-
-### Who does what (barrels)
-
-The work is split into 3 parts, done **one after the other**; each part starts from the
-code the previous member merged into `main`.
-
-| Order | Member | Part | Files | Status |
+| Part | Member | What to build | Files | Done when |
 |---|---|---|---|---|
-| 1st | M. Aizaz Wajid | A: build the barrels (`buildBarrels`) | `barrels.h`, `barrels.cpp`, `build_index.cpp` | ✅ Done |
-| 2nd | Umar Hayat Ali | B: read the barrels (`BarrelReader`) + 19 unit tests | `barrels.h`, `barrels.cpp`, `test_barrels.cpp` | ✅ Done |
-| 3rd | Tahreem Zafar | C: check in `build_index`, measure, document | `build_index.cpp`, `README.md` | ⏳ Next: can start now |
+| A: Search + ranking | | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | 1 word under 500 ms, 5 words under 1.5 s (full dataset) |
+| B: Autocomplete | | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `test_trie.cpp` | Suggestions in under 100 ms |
+| C: Semantic search | | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
 
-**What exists now (Parts A and B):**
+**Part A: search and ranking.** A search for one word works like this:
 
-- `buildBarrels(...)` splits `inverted.bin` into `barrel_NNN.bin` files plus the lookup
-  table `barrels.bin`, copying the lists in 4 MB blocks (the whole index is never in memory).
-  `build_index` calls it after the inverted index and prints a `Barrels` block.
-- `BarrelReader` reads one word's list from its barrel:
-  ```cpp
-  BarrelReader barrels;
-  barrels.open("index");               // loads only barrels.bin (2.7 MB)
-  PostingList list;
-  barrels.read(wordID, list);          // same PostingList as InvertedIndexReader::read
-  barrels.numBarrels();  barrels.barrelOf(wordID);  barrels.firstWord(b);  barrels.lastWord(b);
-  ```
-- `build/test_barrels`: 19 unit tests (one barrel, one barrel per word, mixed sizes,
-  every list equal to `inverted.bin`, no gaps or overlaps, old barrel files removed,
-  broken files refused). `ctest --test-dir build` passes 5 of 5.
-- Already tried on the full dataset (outside `build_index`): 20 barrels, and all 221,742
-  lists read through `BarrelReader` are identical to `inverted.bin`.
+```
+query "negligence"
+  -> tokenizer     : "negligence"            tokenizeQuery(), the same cleaning as indexing
+  -> lexicon       : wordID 1319             Lexicon::lookup()
+  -> barrels       : barrel 12 -> 6,635 cases with their hits   BarrelReader::read(), about 1 ms
+  -> ranking       : a score for each case
+  -> document index: title, citation, date of the 10 best cases   DocIndex::get()
+```
 
-#### Part C: check, measure and document (Tahreem Zafar)
+- Load `lexicon.bin`, `docindex.bin` and `BarrelReader` once at the start, not per query.
+- Several words: **all** words must match (also "and": stop words are kept in the index).
+  The docID lists are already sorted, so intersect them, starting with the shortest list.
+- Score: number of hits, hits in the title (`hitInTitle`) count more, for several words the
+  words being close together (positions) counts more, plus at least 2 metadata fields
+  from `DocInfo`: `pagerank` (-1 = none), `date`, `court`.
+- `build/search index`: type a query, it prints the 10 best cases and the time in ms.
+- Reading even the longest list ("the", in all 54,359 cases) takes about 60 ms.
 
-Start with `git switch main`, `git pull`, `cmake --build build`.
+**Part B: autocomplete.** Put every word of the lexicon into a trie (one node per letter).
+`suggest(prefix, k)` returns up to `k` words that start with `prefix`, the most frequent
+(highest df) first. To make it fast, each node can keep its best few words, computed once
+after building. 221,742 words give about a million nodes, so keep nodes small (e.g. all
+nodes in one `std::vector`, children as (letter, index) pairs).
 
-1. In `src/build_index.cpp` add `checkBarrels(...)` and print
-   `CHECK OK: barrels ...` (or `CHECK FAILED: ...`), like the other checks:
-   - for **every** word, the list from `BarrelReader` is identical to the list from
-     `InvertedIndexReader` (read `inverted.bin` in order with `next`, it is faster),
-   - barrels cover wordIDs 0 ... last with no gap or overlap (use `firstWord`/`lastWord`),
-   - the sum of all barrel sizes (without their 16-byte headers) equals the size of
-     `inverted.bin` (without its 8-byte header).
-2. Build on the full dataset (Step 7) and write down: number of barrels, smallest and
-   largest barrel, build time of the barrels, peak memory, and the time to read one word
-   (e.g. `negligence`) from its barrel versus from `inverted.bin`.
-3. Update this README: a new section **7. Barrels** in Part 3 (what it is, how it is done,
-   commands, result table with the numbers from step 2), the expected output in Steps 5 and
-   7 (5 × `CHECK OK`), the Done table, and the Next step (search). Then shorten this
-   "Who does what" part. Merge into `main`.
+**Part C: semantic search.** The course requires the GloVe 6B 100d vectors and our own
+cosine similarity (no LLMs, no ML libraries).
 
-### Left (later deadlines)
+- A script downloads `glove.6B.zip` (822 MB) from the Stanford GloVe page, takes
+  `glove.6B.100d.txt` and keeps only the words in our lexicon, saved as
+  `index/vectors.bin` (wordID → 100 floats; not in Git, like `data/`).
+- `cosine(a, b) = (a · b) / (|a| × |b|)`, written by us; store each vector's length once.
+- `similarWords(word, k)` = the `k` lexicon words with the highest cosine.
+- At the end, Part A adds these words to the query with a lower weight.
+
+**Every part:** start with `git switch main`, `git pull`, then work on your own branch. Add
+your files to `CMakeLists.txt` (if Git shows a conflict there, keep both sides). Add unit
+tests; `ctest --test-dir build` must pass. Measure on the full dataset, add a section to
+Part 3 of this README (8. Search, 9. Autocomplete, 10. Semantic search: what it is, how it
+is done, commands, result), then merge into `main`.
+
+### Left (after the next step)
 
 | Part | Requirement from the course description | Deadline |
 |---|---|---|
-| Single-word search | Results in under 500 ms | 16 Dec |
-| Multi-word search | All words must match (also "and"), under 1.5 s for 5 words | 16 Dec |
-| Ranking | Word frequency, position, and at least 2 metadata fields (date, PageRank, court) | 16 Dec |
-| Autocomplete | Trie, suggestions in under 100 ms | 16 Dec |
-| Semantic search | GloVe 6B 100d word vectors, our own cosine similarity, no LLMs | 16 Dec |
 | Adding documents | New cases as JSON / text / from the UI, indexed in under 1 minute, search keeps working | 16 Dec |
 | Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend | 16 Dec |
 | Deployment | Docker on Render | 16 Dec |
@@ -203,8 +187,17 @@ The sample is already in the repository, so this works without downloading anyth
 build/build_index sample/sample.jsonl index_sample
 ```
 
-Expected: four lines starting with `CHECK OK`. The folder `index_sample/` now holds the
+Expected: five lines starting with `CHECK OK`. The folder `index_sample/` now holds the
 index files; open the `.txt` files in VS Code to look at them.
+
+The sample is small (4 MB of lists), so it fits in one 32 MB barrel. To see it split into
+several barrels, give a smaller barrel size in MB as a third argument:
+
+```
+build/build_index sample/sample.jsonl index_sample 1
+```
+
+Expected: `barrels : 5 (target 1 MB each)` and again five lines starting with `CHECK OK`.
 
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
@@ -237,9 +230,10 @@ build/build_index data/cases.jsonl index
 ```
 
 Expected: `cases indexed : 54359`, `distinct words : 221742`, `hits stored : 104633367`
-(printed for the forward and the inverted index), and four lines starting with `CHECK OK`.
+(printed for the forward and the inverted index), `barrels : 20 (target 32 MB each)`, and
+five lines starting with `CHECK OK`.
 
-**✅ You are now at the current level.** The next step is the barrels (see Part 1).
+**✅ You are now at the current level.** The next step is search (see Part 1).
 
 ### Everyday workflow
 
@@ -323,6 +317,7 @@ case (one line of cases.jsonl)
 
 after the last case:
   -> inverted index : the forward index is turned around (word -> cases)
+  -> barrels        : the inverted index is cut into files of about 32 MB by wordID range
 ```
 
 At the end it checks its own output and prints one `CHECK OK` line per part.
@@ -579,7 +574,7 @@ no sorting at all. The buffer is then appended to `inverted.bin`.
 - If the forward index and the lexicon do not match (a list ends up too full or not full),
   the build stops with an error.
 - The lists are stored in wordID order with an offset table, so the file can be cut into
-  barrels at wordID boundaries (next step).
+  barrels at wordID boundaries (section 7).
 
 Code: `include/inverted_index.h`, `src/inverted_index.cpp`.
 
@@ -626,13 +621,121 @@ for every word:  [wordID] [numDocs]
 (word, case) pairs, only with one 8-byte header per word instead of one 12-byte header per
 case.
 
+## 7. Barrels
+
+**What it is:** the inverted index cut into smaller files called **barrels**. Each barrel
+holds the lists of one **range of wordIDs**, and a small lookup table, `barrels.bin`, says
+for every word which barrel holds its list and where the list starts in that barrel:
+
+```
+inverted.bin:  word 0 ...................................................... word 221741  (651 MB)
+barrels:       barrel_000 | barrel_001 | barrel_002 | ... | barrel_012 | ... | barrel_019
+               words 0-26 | "of"       | "the"      |     | 1188-1690  |     | 40121-221741
+barrels.bin:   "negligence" = wordID 1319 -> barrel 12, its list starts at byte 10,334,676
+```
+
+A search opens only the barrel of each query word (about 33 MB), never the whole 651 MB
+index. This is the *Barrels* idea from the Google paper, where every barrel also holds a
+range of wordIDs. It also prepares for adding new cases (16 Dec): a new case only changes
+the barrels of its words, not the whole index.
+
+**How it is done:**
+
+- `inverted_off.bin` already says where each list starts in `inverted.bin`, so the size of
+  every list is known without reading it (`offset[w+1] - offset[w]`).
+- The words are walked in wordID order. A barrel is closed as soon as the next word would
+  make it bigger than the target (32 MB). The target is in **bytes**, not in words, so the
+  barrels have similar sizes even though the lists are very different: the first barrel
+  holds 27 very common words, the last one holds 181,621 rare words.
+- A word whose list alone is bigger than the target gets a barrel of its own. That happens
+  only to "the" (36 MB, barrel 2). Because "the" did not fit next to it, "of" (16.7 MB) is
+  also alone in barrel 1.
+- Each barrel is one consecutive piece of `inverted.bin`, so its lists are **copied in 4 MB
+  blocks** without being decoded or rebuilt. The whole index is never in memory.
+- Each barrel file starts with a 16-byte header (magic, barrel number, first wordID, number
+  of words). The reader checks it, so a wrong or old barrel file is refused.
+- Old `barrel_*.bin` files are deleted before building, so no stale barrel is left behind.
+- Reading: `BarrelReader` loads only `barrels.bin` (12 bytes per word). `read(wordID)` opens
+  that word's barrel, jumps to the list and reads it. It returns the same `PostingList` as
+  `InvertedIndexReader`, so the search code can use either:
+
+  ```cpp
+  BarrelReader barrels;
+  barrels.open("index");          // loads barrels.bin (2.7 MB)
+  PostingList list;
+  barrels.read(wordID, list);     // list.docs = every case with the word, with its hits
+  ```
+
+Code: `include/barrels.h`, `src/barrels.cpp`, the check in `src/build_index.cpp`. Done in
+three parts: building the barrels (M. Aizaz Wajid), `BarrelReader` and its unit tests
+(Umar Hayat Ali), and the check, measurements and this section (Umar Hayat Ali).
+
+**Commands:**
+
+```
+build/test_barrels    19 unit tests, must end with "19 passed, 0 failed"
+```
+
+The tests split the index of 4 small cases with three targets (one barrel, one barrel per
+word, mixed). Each time every list read through `BarrelReader` must equal `inverted.bin`,
+the barrels must cover all wordIDs with no gap or overlap, and shared barrels must stay
+within the target. They also check that old barrel files are removed and that a barrel
+file with the wrong header, a missing folder or a wrong input file is refused.
+
+`build_index` (Step 5 / Step 7) must print `CHECK OK: barrels ...`. The check confirms that:
+
+- the barrels cover wordIDs 0 ... 221,741 in order, with no gap and no overlap,
+- every barrel that holds several words is within the target size,
+- all barrel files together (without their headers) are exactly as big as `inverted.bin`
+  (without its header), so nothing is lost or doubled,
+- for **every** word, the list read from its barrel is identical to its list in
+  `inverted.bin`,
+- for the last, middle and first word and the word with the longest list ("the"), jumping
+  straight to the word gives the same list; it prints the barrel and the read time.
+
+To see several barrels on the sample: `build/build_index sample/sample.jsonl index_sample 1`
+(1 MB barrels, gives 5 barrels).
+
+**Result:** files `barrel_000.bin` ... `barrel_019.bin` and `barrels.bin`.
+
+Layout (4-byte little-endian numbers unless noted):
+
+```
+barrel_NNN.bin:  ["BARL"] [barrel number] [first wordID] [number of words]
+                 then the lists of its words, exactly as in inverted.bin
+
+barrels.bin:     ["BTBL"] [number of barrels] [number of words]
+                 for every barrel:  [first wordID] [last wordID]
+                 for every word:    [barrel number] [offset of its list in that barrel, 8 bytes]
+```
+
+| | |
+|---|---|
+| Barrels | 20 (target 32 MB) |
+| Smallest / largest barrel | 16.7 MB ("of" alone) / 36.0 MB ("the" alone); the other 18 are 31-34 MB |
+| Most words in one barrel | 181,621 (the last barrel: rare words with short lists) |
+| All barrels together | 650,587,724 bytes of lists = `inverted.bin` without its header |
+| `barrels.bin` | 2.7 MB, loaded in about 10 ms |
+| Barrels build time | about 0.5 s |
+
+Time to read one word's list (full dataset, measured; changes by a few ms between runs):
+
+| Word | Cases | Barrel | From its barrel | From `inverted.bin` |
+|---|---|---|---|---|
+| negligence | 6,635 | 12 | 1.2 ms | 1.2 ms |
+| theft | 1,767 | 17 | 7.1 ms | 10.3 ms |
+| the (longest list) | 54,359 | 2 | 60 ms | 61 ms |
+
+Reading from a barrel is as fast as from `inverted.bin`, because both jump straight to the
+list. Even the longest list takes about 60 ms, far below the 500 ms limit for a search.
+
 ## Whole build on the full dataset (measured)
 
 | | |
 |---|---|
-| Build time, all parts together | about 60 s (depends on the laptop) |
+| Build time, all parts together | about 50-60 s (depends on the laptop) |
 | Peak memory (RAM) | 559 MB (limit: 2 GB) |
-| Checks | 4 × `CHECK OK` (document index, lexicon, forward index, inverted index) |
+| Checks | 5 × `CHECK OK` (document index, lexicon, forward index, inverted index, barrels) |
 
 ---
 
