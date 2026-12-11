@@ -30,43 +30,24 @@ This README has three parts:
 | Forward index | case → its words and their positions |
 | Inverted index | word → the cases that contain it, with positions |
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
+| Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 
-**Part 1 (lexicon, forward index, inverted index) and the barrels are complete** and tested
-on the full dataset: 5 test programs pass and all 5 index checks print `CHECK OK`.
+**Part 1 (lexicon, forward index, inverted index), the barrels and search are complete** and
+tested on the full dataset: 6 test programs pass and all 5 index checks print `CHECK OK`.
 
 Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
-### Next step ⏳ Search, autocomplete and semantic search (deadline: 16 Dec)
+### Next step ⏳ Autocomplete and semantic search (deadline: 16 Dec)
 
-All index parts are done, so the next three parts only use finished code. They do not
-depend on each other, so **all three can be done at the same time**, one part per member,
-each on their own branch. Write your name in the table when you start.
+Search and ranking (Part A) are done. The other two parts only use finished code and do not
+depend on each other, so **both can be done at the same time**, one part per member, each on
+their own branch. Write your name in the table when you start.
 
 | Part | Member | What to build | Files | Done when |
 |---|---|---|---|---|
-| A: Search + ranking | | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | 1 word under 500 ms, 5 words under 1.5 s (full dataset) |
+| A: Search + ranking | Umar Hayat Ali | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | ✅ Done (section 8) |
 | B: Autocomplete | | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `test_trie.cpp` | Suggestions in under 100 ms |
 | C: Semantic search | | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
-
-**Part A: search and ranking.** A search for one word works like this:
-
-```
-query "negligence"
-  -> tokenizer     : "negligence"            tokenizeQuery(), the same cleaning as indexing
-  -> lexicon       : wordID 1319             Lexicon::lookup()
-  -> barrels       : barrel 12 -> 6,635 cases with their hits   BarrelReader::read(), about 1 ms
-  -> ranking       : a score for each case
-  -> document index: title, citation, date of the 10 best cases   DocIndex::get()
-```
-
-- Load `lexicon.bin`, `docindex.bin` and `BarrelReader` once at the start, not per query.
-- Several words: **all** words must match (also "and": stop words are kept in the index).
-  The docID lists are already sorted, so intersect them, starting with the shortest list.
-- Score: number of hits, hits in the title (`hitInTitle`) count more, for several words the
-  words being close together (positions) counts more, plus at least 2 metadata fields
-  from `DocInfo`: `pagerank` (-1 = none), `date`, `court`.
-- `build/search index`: type a query, it prints the 10 best cases and the time in ms.
-- Reading even the longest list ("the", in all 54,359 cases) takes about 60 ms.
 
 **Part B: autocomplete.** Put every word of the lexicon into a trie (one node per letter).
 `suggest(prefix, k)` returns up to `k` words that start with `prefix`, the most frequent
@@ -82,13 +63,14 @@ cosine similarity (no LLMs, no ML libraries).
   `index/vectors.bin` (wordID → 100 floats; not in Git, like `data/`).
 - `cosine(a, b) = (a · b) / (|a| × |b|)`, written by us; store each vector's length once.
 - `similarWords(word, k)` = the `k` lexicon words with the highest cosine.
-- At the end, Part A adds these words to the query with a lower weight.
+- At the end, the search (`SearchEngine`, section 8) adds these words to the query with a
+  lower weight.
 
 **Every part:** start with `git switch main`, `git pull`, then work on your own branch. Add
 your files to `CMakeLists.txt` (if Git shows a conflict there, keep both sides). Add unit
 tests; `ctest --test-dir build` must pass. Measure on the full dataset, add a section to
-Part 3 of this README (8. Search, 9. Autocomplete, 10. Semantic search: what it is, how it
-is done, commands, result), then merge into `main`.
+Part 3 of this README (9. Autocomplete, 10. Semantic search: what it is, how it is done,
+commands, result), then merge into `main`.
 
 ### Left (after the next step)
 
@@ -177,7 +159,7 @@ cmake --build build               (again after every code change or git pull)
 ctest --test-dir build
 ```
 
-Expected: no errors, and `100% tests passed out of 5`.
+Expected: no errors, and `100% tests passed out of 6`.
 
 ### Step 5: Build the indexes on the 200-case sample (under 1 second)
 
@@ -198,6 +180,16 @@ build/build_index sample/sample.jsonl index_sample 1
 ```
 
 Expected: `barrels : 5 (target 1 MB each)` and again five lines starting with `CHECK OK`.
+
+Then search the sample:
+
+```
+build/search index_sample negligence
+```
+
+Expected: `13 cases contain every word`, then the 10 best cases (title, citation, date,
+court, score). Run `build/search index_sample` without a query to type several queries
+(an empty line quits).
 
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
@@ -231,9 +223,11 @@ build/build_index data/cases.jsonl index
 
 Expected: `cases indexed : 54359`, `distinct words : 221742`, `hits stored : 104633367`
 (printed for the forward and the inverted index), `barrels : 20 (target 32 MB each)`, and
-five lines starting with `CHECK OK`.
+five lines starting with `CHECK OK`. Then `build/search index negligence` must print
+`6635 cases contain every word`.
 
-**✅ You are now at the current level.** The next step is search (see Part 1).
+**✅ You are now at the current level.** The next step is autocomplete and semantic search
+(see Part 1).
 
 ### Everyday workflow
 
@@ -284,13 +278,15 @@ DSA-Project/
     forward_index.h         forward index
     inverted_index.h        inverted index
     barrels.h               barrels (inverted index split by wordID range)
+    search.h                search and ranking
   src/
     build_index.cpp         main program: builds and checks all index files
+    search_main.cpp         search program: search the index from the terminal
     docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
-    barrels.cpp
+    barrels.cpp, search.cpp
   tests/
     test_tokenizer.cpp, test_lexicon.cpp, test_forward_index.cpp, test_inverted_index.cpp,
-    test_barrels.cpp
+    test_barrels.cpp, test_search.cpp
   third_party/
     json.hpp                nlohmann/json 3.11.3 (MIT licence)
   sample/
@@ -322,6 +318,8 @@ after the last case:
 
 At the end it checks its own output and prints one `CHECK OK` line per part.
 `.bin` files are used by the program; `.txt` files show the same data as readable text.
+
+A second program, `search`, loads these files and answers queries (section 8).
 
 ## 1. Dataset download
 
@@ -728,6 +726,80 @@ Time to read one word's list (full dataset, measured; changes by a few ms betwee
 
 Reading from a barrel is as fast as from `inverted.bin`, because both jump straight to the
 list. Even the longest list takes about 60 ms, far below the 500 ms limit for a search.
+
+## 8. Search and ranking
+
+**What it is:** finds the cases that contain **every** word of a query and lists the best
+ones first. Example on the full dataset:
+
+```
+build/search index breach of contract
+
+words: breach of contract
+3351 cases contain every word, best 10 shown, search took 46.3 ms
+  1. K.C. Properties of N.W. Arkansas, Inc. v. Lowell Investment Partners, LLC  (373 Ark. 14,
+     2008-03-13, Supreme)  docID 48692  score 40.91
+  ...
+```
+
+**How it is done:** `SearchEngine` (in `search.h` / `search.cpp`) loads `lexicon.bin`,
+`docindex.bin` and the barrel table once (about 0.1 s), then for every query:
+
+```
+query "breach of contract"
+  -> tokenizer : breach, of, contract           tokenizeQuery(), same cleaning as indexing
+  -> lexicon   : their wordIDs                  a word in no case -> no result, word reported
+  -> barrels   : the list of every word         BarrelReader::read(), only these lists are read
+  -> intersect : cases that contain every word
+  -> rank      : a score for every such case, keep the 10 best
+```
+
+- **All words must match**, also "and" and other common words (they are kept in the index).
+  A word typed twice counts once.
+- **Intersection:** every list is sorted by docID. The lists are taken from the shortest
+  (rarest word) to the longest. The cases of the shortest list are the candidates; each next
+  list only keeps the candidates it also contains, found by binary search from the last
+  match on. So the work depends on the shortest list.
+- **Ranking:** `score = relevance × proximity × early × metadata`
+
+  | Part | Formula | Why |
+  |---|---|---|
+  | relevance | BM25 for every word: `idf × tf (k1 + 1) / (tf + k1 (1 - b + b × len / avgLen))`, `k1 = 1.2`, `b = 0.75`, `idf = log(1 + N / df)` | Word frequency: more hits count more, rare words count more, long cases do not win only by length |
+  | title | in `tf`, a hit in the case title counts 5 times | A case named after the word is about it (the "fancy hits" of the Google paper) |
+  | proximity | several words: `1 + (m - 1) / window`, window = smallest span of positions that holds every query word | Words next to each other ("breach of contract") count up to 2 times |
+  | early | `1 + 0.2 × 100 / (100 + first position of a query word)` | Words at the start (title, headnotes) count a bit more |
+  | metadata | `1 + 0.5 × PageRank + 0.2 × recency + 0.1 if Supreme Court` | 3 metadata fields: often cited cases, newer decisions and the higher court come first |
+
+  All weights are constants at the top of `include/search.h`.
+- The best results are kept with `std::partial_sort` (no full sort of all matches). Equal
+  scores are ordered by docID, so the same query always gives the same order.
+
+Code: `include/search.h`, `src/search.cpp`, `src/search_main.cpp`.
+
+**Commands:**
+
+```
+build/test_search                          21 unit tests, must end with "21 passed, 0 failed"
+build/search index negligence              one query
+build/search index                         type queries, one per line (empty line quits)
+```
+
+The tests build a small index of 12 made-up cases. They check that exactly the cases with
+every word are found (also with "and", capitals, punctuation, repeated and unknown words)
+and that each ranking rule works: for every rule there are two cases that differ only in
+that rule, and the one that must win has the higher docID (so a tie would fail the test).
+Switching off any one rule (setting its weight to 0) makes its test fail.
+
+**Result** (full dataset, measured):
+
+| Query | Cases found | Time | Course limit |
+|---|---|---|---|
+| negligence | 6,635 | 3 ms | 500 ms |
+| the (in every case, longest list) | 54,359 | 86 ms | 500 ms |
+| breach of contract | 3,351 | 46 ms | 1.5 s |
+| the of to and in (the 5 most common words) | 54,119 | 405 ms | 1.5 s |
+
+Loading the index at the start takes about 0.1 s. Times change by a few ms between runs.
 
 ## Whole build on the full dataset (measured)
 
