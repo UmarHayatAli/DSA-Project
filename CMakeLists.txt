@@ -44,6 +44,18 @@ add_executable(build_index
     src/barrels.cpp
 )
 
+# search: command-line search over the index (one query or type queries).
+add_executable(search
+    src/search_main.cpp
+    src/search.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
+)
+
 # Unit tests.
 add_executable(test_tokenizer
     tests/test_tokenizer.cpp
@@ -74,16 +86,28 @@ add_executable(test_barrels
     src/tokenizer.cpp
     src/lexicon.cpp
 )
+add_executable(test_search
+    tests/test_search.cpp
+    src/search.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
+)
 
 # On Windows (MinGW), link the C++ runtime into the .exe so it runs
 # without needing extra DLL files next to it.
 if(MINGW)
     target_link_options(build_index PRIVATE -static)
+    target_link_options(search PRIVATE -static)
     target_link_options(test_tokenizer PRIVATE -static)
     target_link_options(test_lexicon PRIVATE -static)
     target_link_options(test_forward_index PRIVATE -static)
     target_link_options(test_inverted_index PRIVATE -static)
     target_link_options(test_barrels PRIVATE -static)
+    target_link_options(test_search PRIVATE -static)
 endif()
 
 # Lets us run all tests with the command:  ctest --test-dir build
@@ -93,3 +117,4 @@ add_test(NAME lexicon COMMAND test_lexicon)
 add_test(NAME forward_index COMMAND test_forward_index)
 add_test(NAME inverted_index COMMAND test_inverted_index)
 add_test(NAME barrels COMMAND test_barrels)
+add_test(NAME search COMMAND test_search)
