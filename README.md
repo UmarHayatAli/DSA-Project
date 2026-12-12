@@ -64,7 +64,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
 | 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. Left (web page, optional): a form that sends a case to `/api/add` | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
-| 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | not taken yet |
+| 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
 
@@ -74,6 +74,14 @@ there, keep both sides). Add unit tests; `ctest --test-dir build` must pass. Add
 Part 3 of this README (what it is, how it is done, commands, result), then merge into `main`.
 
 Viva: **18 Dec**.
+
+### Who does what (deployment)
+
+| Member | Part | Why | Done when |
+|---|---|---|---|
+| **M. Aizaz Wajid** | **Index for deployment.** A script that builds the chosen index (full or a subset) together with `vectors.bin`, packs it, and uploads it somewhere the build can download it (e.g. a GitHub Release). Measures its size and the server's memory with it. | Wrote `download_dataset.py`, `download_glove.py` and semantic search | One command makes the index package; size and RAM measured |
+| **Umar Hayat Ali** | **Docker and Render.** A `Dockerfile` that compiles on Linux (g++, CMake, Ninja), downloads Aizaz's index package and starts `build/server` with Render's `PORT`. A `render.yaml`, and a health check on `/api/health`. | Built the server, the web page and the `PORT` support | The page runs on a Render URL |
+| **Tahreem Zafar** | **Checks and the final run.** Build from a fresh clone on Linux (in Docker) and run all 11 test programs there. Confirm the 2 GB limit is met and memory fits Render. Set `ADD_TOKEN` as a Render secret and test `/api/add` online. Decide what happens to added cases on restart (persistent disk, or note it as a limit). Write the README "Deployment" section. | Built adding documents and `/api/add`, which deployment affects | Tests pass on Linux; README explains deploying and its limits |
 
 ---
 
