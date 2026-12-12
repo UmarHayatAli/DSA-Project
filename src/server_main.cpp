@@ -3,24 +3,39 @@
 //
 // Web server for the search engine (cpp-httplib, third_party/httplib.h).
 // The index is loaded ONCE when the server starts; every request then
-// only uses what is already in memory.
+// only uses what is already in memory. It also serves the web page (web/).
 //
 // Usage:
-//   server <index folder> [port]        default port 8080
-//   e.g. server index_sample
-//        server index 8080
+//   server <index folder> [port] [cases.jsonl] [web folder]
+//     port         default 8080, or the PORT environment variable (Render)
+//     cases.jsonl  default data/cases.jsonl (for snippets and full cases)
+//     web folder   default web
+//   e.g. server index_sample 8080 sample/sample.jsonl
+//        server index
 //
 // Endpoints (all answer JSON):
 //   GET /api/health     is the server up, how big is the loaded index
 //   GET /api/complete   ?q=typed text  ->  ways to finish its last word
 //                       optional &k=N (1-50, default 10) suggestions
+//   GET /api/suggest    ?q=typed text  ->  the same, as words with df (for the web page)
+//   GET /api/stats      numbers about the index (cases, words, years)
+//   GET /api/search     ?q=query &page=1 &size=10 &semantic=1
+//                       -> ranked cases with a text snippet
+//   GET /api/case/<docID>  the full text of one case
 // A wrong request (q too long, bad k) gets status 400 and {"error": "..."}.
 // ---------------------------------------------------------------
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <mutex>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "httplib.h"
 #include "json.hpp"
@@ -58,17 +73,141 @@ static bool readK(const httplib::Request& req, size_t& k) {
     return true;
 }
 
+
+// ---------------------------------------------------------------
+// Helpers for search results and full cases
+// ---------------------------------------------------------------
+
+static std::string formatDate(uint32_t date) {
+    if (date == 0) return "";
+    char text[16];
+    std::snprintf(text, sizeof(text), "%04u-%02u-%02u", date / 10000, date / 100 % 100, date % 100);
+    return text;
+}
+
+static std::string getString(const json& obj, const char* key) {
+    if (obj.is_object() && obj.contains(key) && obj[key].is_string()) return obj[key].get<std::string>();
+    return "";
+}
+
+// Read the JSON of one case straight from cases.jsonl (the document index
+// knows where its line starts and how long it is).
+static bool readCase(const std::string& casesPath, const DocInfo& info, json& out) {
+    std::ifstream in(casesPath, std::ios::binary);
+    if (!in || info.length == 0) return false;
+    std::string line(info.length, '\0');
+    in.seekg(static_cast<std::streamoff>(info.offset));
+    if (!in.read(&line[0], info.length)) return false;
+    out = json::parse(line, nullptr, false);
+    // The case must be the one the index means (a wrong cases.jsonl, e.g. the
+    // full file with the sample index, would otherwise show other cases).
+    return !out.is_discarded() && out.contains("id") && out["id"].is_number_integer() &&
+           out["id"].get<uint64_t>() == info.capId;
+}
+
+// All searchable text of a case: head matter, then every opinion.
+static std::string caseText(const json& c) {
+    if (!c.contains("casebody") || !c["casebody"].is_object()) return "";
+    const json& body = c["casebody"];
+    std::string text = getString(body, "head_matter");
+    if (body.contains("opinions") && body["opinions"].is_array()) {
+        for (const json& op : body["opinions"]) text += "\n" + getString(op, "text");
+    }
+    return text;
+}
+
+static std::string escapeHtml(const std::string& s) {
+    std::string out;
+    for (char ch : s) {
+        switch (ch) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\n': case '\r': case '\t': out += ' '; break;
+            default: out += ch;
+        }
+    }
+    return out;
+}
+
+// A short piece of the case text (about 32 words) where the most different
+// query words appear close together, with <mark> around them (everything
+// else is HTML-escaped).
+static std::string makeSnippet(const std::string& text, const std::vector<std::string>& words) {
+    struct Span { size_t start, end; bool match; std::string word; };
+    std::vector<Span> spans;
+    for (size_t i = 0; i < text.size();) {
+        if (!std::isalnum(static_cast<unsigned char>(text[i]))) { i++; continue; }
+        size_t j = i;
+        std::string norm;
+        while (j < text.size() && std::isalnum(static_cast<unsigned char>(text[j]))) {
+            norm += static_cast<char>(std::tolower(static_cast<unsigned char>(text[j])));
+            j++;
+        }
+        bool match = std::find(words.begin(), words.end(), norm) != words.end();
+        spans.push_back({i, j, match, norm});
+        i = j;
+    }
+    if (spans.empty()) return "";
+
+    const size_t WINDOW = 32;
+    size_t bestStart = 0, bestDistinct = 0, bestTotal = 0;
+    for (size_t i = 0; i < spans.size(); i++) {
+        if (!spans[i].match) continue;
+        std::set<std::string> distinct;
+        size_t total = 0;
+        for (size_t k = i; k < spans.size() && k < i + WINDOW; k++) {
+            if (spans[k].match) { distinct.insert(spans[k].word); total++; }
+        }
+        if (distinct.size() > bestDistinct || (distinct.size() == bestDistinct && total > bestTotal)) {
+            bestDistinct = distinct.size();
+            bestTotal = total;
+            bestStart = i;
+        }
+    }
+    size_t first = bestStart >= 8 ? bestStart - 8 : 0;
+    size_t last = std::min(spans.size(), first + WINDOW) - 1;
+
+    std::string out = first > 0 ? "… " : "";
+    size_t pos = spans[first].start;
+    for (size_t k = first; k <= last; k++) {
+        out += escapeHtml(text.substr(pos, spans[k].start - pos));
+        std::string w = escapeHtml(text.substr(spans[k].start, spans[k].end - spans[k].start));
+        out += spans[k].match ? "<mark>" + w + "</mark>" : w;
+        pos = spans[k].end;
+    }
+    if (last + 1 < spans.size()) out += " …";
+    std::string clean;                       // collapse runs of spaces
+    for (char ch : out) {
+        if (ch == ' ' && !clean.empty() && clean.back() == ' ') continue;
+        clean += ch;
+    }
+    return clean;
+}
+
+// Reads a whole-number parameter, kept between lo and hi (default if missing or bad).
+static int intParam(const httplib::Request& req, const char* name, int fallback, int lo, int hi) {
+    if (!req.has_param(name)) return fallback;
+    int v = std::atoi(req.get_param_value(name).c_str());
+    if (v == 0) return fallback;
+    return std::max(lo, std::min(hi, v));
+}
+
 int main(int argc, char* argv[]) {
-    if (argc < 2 || argc > 3) {
-        std::cerr << "Usage: server <index folder> [port]\n";
+    if (argc < 2 || argc > 5) {
+        std::cerr << "Usage: server <index folder> [port] [cases.jsonl] [web folder]\n";
         return 1;
     }
     const std::string indexDir = argv[1];
+    const std::string casesPath = argc > 3 ? argv[3] : "data/cases.jsonl";
+    const std::string webDir = argc > 4 ? argv[4] : "web";
+    const char* portText = argc > 2 ? argv[2] : std::getenv("PORT");
     int port = 8080;
-    if (argc == 3) {
+    if (portText) {
         char* end = nullptr;
-        long p = std::strtol(argv[2], &end, 10);
-        if (*argv[2] == '\0' || *end != '\0' || p < 1 || p > 65535) {
+        long p = std::strtol(portText, &end, 10);
+        if (*portText == '\0' || *end != '\0' || p < 1 || p > 65535) {
             std::cerr << "Error: port must be a number from 1 to 65535\n";
             return 1;
         }
@@ -118,6 +257,126 @@ int main(int argc, char* argv[]) {
                         std::chrono::steady_clock::now() - t0).count();
         sendJson(res, {{"query", typed}, {"suggestions", suggestions}, {"ms", ms}});
     });
+
+
+    // ----- the endpoints used by the web page -----
+
+    const bool haveCases = static_cast<bool>(std::ifstream(casesPath));
+    if (!haveCases) {
+        std::cout << "note: " << casesPath << " not found, results have no snippets and "
+                  << "/api/case is off\n";
+    }
+    uint32_t firstYear = 0, lastYear = 0;
+    for (uint32_t d = 0; d < engine.docs().size(); d++) {
+        uint32_t y = engine.docs().get(d).date / 10000;
+        if (y == 0) continue;
+        if (firstYear == 0 || y < firstYear) firstYear = y;
+        lastYear = std::max(lastYear, y);
+    }
+    // search() reads the barrels through one file reader, so only one search
+    // runs at a time (complete() only reads memory and needs no lock).
+    std::mutex searchLock;
+
+    server.Get("/api/stats", [&](const httplib::Request&, httplib::Response& res) {
+        sendJson(res, {{"cases", engine.docs().size()}, {"words", engine.lexicon().size()},
+                       {"firstYear", firstYear}, {"lastYear", lastYear},
+                       {"semantic", engine.hasVectors()}});
+    });
+
+    // Autocomplete for the web page: the last word of what is typed, as words
+    // with the number of cases that contain them.
+    //   GET /api/suggest?q=negl -> {"prefix":"negl","suggestions":[{"word":"negligence","df":6635},...]}
+    server.Get("/api/suggest", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string typed = req.get_param_value("q");
+        if (typed.size() > MAX_QUERY_LENGTH) {
+            sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
+            return;
+        }
+        size_t lastStart = typed.find_last_of(" ") == std::string::npos ? 0 : typed.find_last_of(" ") + 1;
+        json suggestions = json::array();
+        for (const std::string& full : engine.complete(typed, TRIE_TOP_K)) {
+            std::string word = full.substr(std::min(lastStart, full.size()));
+            uint32_t id = 0;
+            std::string lower = word;
+            for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            uint32_t df = engine.lexicon().lookup(lower, id) ? engine.lexicon().get(id).df : 0;
+            suggestions.push_back({{"word", lower}, {"df", df}});
+        }
+        sendJson(res, {{"prefix", typed.substr(std::min(lastStart, typed.size()))},
+                       {"suggestions", suggestions}});
+    });
+
+    //   GET /api/search?q=breach of contract&page=1&size=10&semantic=1
+    server.Get("/api/search", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string q = req.get_param_value("q");
+        if (q.size() > MAX_QUERY_LENGTH) {
+            sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
+            return;
+        }
+        const int page = intParam(req, "page", 1, 1, 1000);
+        const int size = intParam(req, "size", 10, 1, 50);
+        const bool semantic = req.get_param_value("semantic") == "1";
+        SearchResults r;
+        {
+            std::lock_guard<std::mutex> lock(searchLock);
+            r = engine.search(q, static_cast<size_t>(page) * size, semantic);
+        }
+        std::vector<std::string> markWords = r.words;      // words to highlight in snippets
+        json added = json::array();
+        for (const AddedWord& a : r.addedWords) {
+            markWords.push_back(a.word);
+            added.push_back({{"word", a.word}, {"forWord", a.forWord}, {"similarity", a.similarity}});
+        }
+        json results = json::array();
+        for (size_t i = static_cast<size_t>(page - 1) * size; i < r.top.size(); i++) {
+            const DocInfo& d = engine.docs().get(r.top[i].docID);
+            json c;
+            std::string snippet =
+                haveCases && readCase(casesPath, d, c) ? makeSnippet(caseText(c), markWords) : "";
+            results.push_back({{"docID", r.top[i].docID}, {"title", d.title},
+                               {"citation", d.citation}, {"date", formatDate(d.date)},
+                               {"court", courtName(d.court)}, {"score", r.top[i].score},
+                               {"snippet", snippet}});
+        }
+        sendJson(res, {{"query", q}, {"words", r.words}, {"unknown", r.unknownWords},
+                       {"total", r.totalMatches}, {"page", page}, {"size", size},
+                       {"ms", r.milliseconds}, {"semantic", r.semantic}, {"added", added},
+                       {"results", results}});
+    });
+
+    //   GET /api/case/6953
+    server.Get(R"(/api/case/(\d+))", [&](const httplib::Request& req, httplib::Response& res) {
+        unsigned long id = std::strtoul(req.matches[1].str().c_str(), nullptr, 10);
+        if (id >= engine.docs().size()) {
+            sendError(res, 404, "no case with this docID");
+            return;
+        }
+        const DocInfo& d = engine.docs().get(static_cast<uint32_t>(id));
+        json c;
+        if (!haveCases || !readCase(casesPath, d, c)) {
+            sendError(res, 503, "the case text is not available on this server");
+            return;
+        }
+        const json body = c.contains("casebody") && c["casebody"].is_object() ? c["casebody"] : json::object();
+        json opinions = json::array();
+        if (body.contains("opinions") && body["opinions"].is_array()) {
+            for (const json& op : body["opinions"]) {
+                opinions.push_back({{"type", getString(op, "type")},
+                                    {"author", getString(op, "author")},
+                                    {"text", getString(op, "text")}});
+            }
+        }
+        sendJson(res, {{"docID", id}, {"title", d.title}, {"name", getString(c, "name")},
+                       {"citation", d.citation}, {"date", formatDate(d.date)},
+                       {"court", courtName(d.court)}, {"pagerank", d.pagerank},
+                       {"wordCount", d.wordCount}, {"headMatter", getString(body, "head_matter")},
+                       {"opinions", opinions}});
+    });
+
+    // The web page itself (index.html, assets/) at "/".
+    if (!server.set_mount_point("/", webDir)) {
+        std::cout << "note: web folder " << webDir << " not found, only the API is served\n";
+    }
 
     // One line per request: status, path, time to answer.
     server.set_logger([](const httplib::Request& req, const httplib::Response& res) {
