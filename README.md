@@ -32,11 +32,11 @@ This README has three parts:
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
-| Web server: autocomplete | `build/server` loads the index once and answers `/api/complete?q=...` with suggestions as JSON, for the search box of the web UI |
+| Web server + web UI | `build/server` loads the index once, serves the web page (`web/`) and answers `/api/search`, `/api/suggest`, `/api/case`, `/api/complete` as JSON: search, autocomplete, similar words and reading cases in the browser |
 | Semantic search | GloVe word vectors and our own cosine similarity: a query also finds similar words (`build/search --semantic`, `build/similar`) |
 
-**Part 1 (lexicon, forward index, inverted index), the barrels, search, autocomplete and
-semantic search are complete** and tested on the full dataset: 8 test programs pass and all 5
+**Part 1 (lexicon, forward index, inverted index), the barrels, search, autocomplete,
+semantic search and the web UI are complete** and tested on the full dataset: 8 test programs pass and all 5
 index checks print `CHECK OK`.
 
 Each part is explained in [Part 3](#part-3-the-work-done-explained).
@@ -49,10 +49,10 @@ Each part is explained in [Part 3](#part-3-the-work-done-explained).
 | B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `autocomplete_main.cpp`, `test_trie.cpp` | ✅ Done (section 9), 0.001 ms per suggestion |
 | C: Semantic search | M. Aizaz Wajid | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `similar_main.cpp`, `test_semantic.cpp` | ✅ Done (section 11), "automobile" also finds "car", "vehicle" |
 
-For the web UI: the web server (section 10) already answers `/api/complete?q=...` with the
-autocomplete suggestions (`SearchEngine::complete(typed)`), so the web page can ask for them on
-every key press. `SearchEngine::search(query, n, true)` is the semantic search (e.g. a
-"similar words" checkbox next to the search box).
+The web server and web UI (section 10) use all three: the search box shows autocomplete
+suggestions while typing, results are ranked by `SearchEngine::search`, and `semantic=1` turns
+on similar words. Server: Tahreem Zafar (`/api/health`, `/api/complete`) and Umar Hayat Ali
+(`/api/search`, `/api/suggest`, `/api/case`, `/api/stats`, the web page).
 
 ### Next step ⏳ Adding documents, web UI, deployment (deadline: 16 Dec)
 
@@ -64,7 +64,7 @@ is, how it is done, commands, result), then merge into `main`.
 | Part | Requirement from the course description | Deadline |
 |---|---|---|
 | Adding documents | New cases as JSON / text / from the UI, indexed in under 1 minute, search keeps working | 16 Dec |
-| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend. **Started:** server with `/api/health` and `/api/complete` (section 10); left: `/api/search`, the web page | 16 Dec |
+| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend. ✅ **Done** (section 10); left: a "similar words" switch in the page (the API already has `semantic=1`) | 16 Dec |
 | Deployment | Docker on Render | 16 Dec |
 | Limits | At most 2 GB RAM; at least 20 Git commits, from every member | 16 Dec |
 
@@ -190,11 +190,12 @@ Expected: `7 suggestions`, starting with `neglect  (in 28 cases)`. Run
 Then start the web server on the sample (it keeps running; `Ctrl+C` stops it):
 
 ```
-build/server index_sample
+build/server index_sample 8080 sample/sample.jsonl
 ```
 
-Expected: `loaded 200 cases, 17516 words` and `listening on http://localhost:8080`. In a
-second terminal:
+Expected: `loaded 200 cases, 17516 words` and `listening on http://localhost:8080`. Open
+**http://localhost:8080** in the browser: the search page. Type `negl` to see suggestions,
+search `negligence` (13 cases) and click a result to read the case. In a second terminal:
 
 ```
 curl.exe "http://localhost:8080/api/complete?q=negl"
@@ -326,7 +327,7 @@ DSA-Project/
     build_index.cpp         main program: builds and checks all index files
     search_main.cpp         search program: search the index from the terminal
     autocomplete_main.cpp   autocomplete program: finish typed words from the terminal
-    server_main.cpp         web server: answers /api/... requests with JSON
+    server_main.cpp         web server: serves web/ and answers /api/... requests with JSON
     similar_main.cpp        similar-words program: the words most similar to a word
     docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
     barrels.cpp, search.cpp, trie.cpp, semantic.cpp
@@ -336,6 +337,9 @@ DSA-Project/
   third_party/
     json.hpp                nlohmann/json 3.11.3 (MIT licence)
     httplib.h               cpp-httplib 0.70.0, web server (MIT licence, httplib_LICENSE.txt)
+  web/                    the web page (plain HTML, CSS, JavaScript; served by build/server)
+    index.html              the page: home, results, case reader
+    assets/                 app.css, app.js, demo-data.js (used if the server is off), hero image
   sample/
     sample.jsonl            first 200 cases (in Git)
   data/                   (not in Git) downloaded zips + cases.jsonl, glove/ (GloVe vectors)
@@ -368,7 +372,7 @@ At the end it checks its own output and prints one `CHECK OK` line per part.
 
 A second program, `search`, loads these files and answers queries (section 8). A third,
 `autocomplete`, finishes the word being typed (section 9). A fourth, `server`, answers the
-same questions over HTTP for the web UI (section 10). Semantic search (section 11) adds the
+same questions over HTTP and serves the web UI (section 10). Semantic search (section 11) adds the
 GloVe word vectors, which a Python script downloads into `vectors.bin`.
 
 ## 1. Dataset download
@@ -940,11 +944,20 @@ it kept, capitals, nothing after a space or punctuation).
 Times change between runs; the slowest single call is usually the laptop pausing the program,
 not the trie (all 157,149 suggestions together take about 0.15-0.2 s).
 
-## 10. Web server (autocomplete endpoint)
+## 10. Web server and web UI
 
-**What it is:** the first part of the web UI. `build/server` loads the index **once** and
-then answers HTTP requests with JSON, so a web page can ask for suggestions on every key
-press without starting a program each time. Example on the sample:
+**What it is:** the search engine in the browser. `build/server` loads the index **once**,
+serves the web page from `web/` and answers its requests with JSON, so every search and every
+key press is answered from memory. Open **http://localhost:8080** after starting it.
+
+```
+build/server <index folder> [port] [cases.jsonl] [web folder]
+build/server index                              full dataset (cases: data/cases.jsonl, page: web/)
+build/server index_sample 8080 sample/sample.jsonl
+```
+
+The port can also come from the `PORT` environment variable (for deployment). Example of the
+autocomplete endpoint on the sample:
 
 ```
 build/server index_sample                 (port 8080; build/server index_sample 8090 for another)
@@ -958,6 +971,11 @@ GET /api/complete?q=Breach of contr&k=3
 | `GET /api/health` | `{"status":"ok","cases":200,"words":17516,"loadMs":21.2}`: the server is up and what it loaded |
 | `GET /api/complete?q=TEXT` | up to 10 ways to finish the last word of `TEXT` (section 9), most frequent first |
 | `GET /api/complete?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
+| `GET /api/suggest?q=TEXT` | the same suggestions for the web page: only the last word, with its df (`{"word":"negligence","df":6635}`) |
+| `GET /api/stats` | cases, words, first and last year, whether word vectors are loaded |
+| `GET /api/search?q=TEXT&page=P&size=N` | ranked cases (section 8): docID, title, citation, date, court, score and a snippet of the text with the query words in `<mark>`; also `total`, `ms`, `unknown` words |
+| `GET /api/search?...&semantic=1` | the same with similar words (section 11); `added` lists them (word, for which query word, similarity) |
+| `GET /api/case/ID` | the full case: title, citation, date, court, PageRank, head matter and every opinion |
 
 **How it is done:**
 
@@ -983,8 +1001,29 @@ GET /api/complete?q=Breach of contr&k=3
   | unknown path | `404` |
 
 - Every request is printed on one line: status, path and `q`.
+- `/api/search` runs `SearchEngine::search` (one search at a time, because it reads the barrels
+  through one file reader), then takes the asked page of the results. For each case on the
+  page it reads the case's line from `cases.jsonl` (the document index knows its byte offset)
+  and cuts a snippet of about 32 words where the most different query words are close
+  together. Everything except `<mark>` is HTML-escaped.
+- `/api/case/ID` reads the same line and returns the head matter and opinions. A case is only
+  shown if its CAP id matches the document index, so a wrong `cases.jsonl` cannot show the
+  wrong case. Without `cases.jsonl` search still works, only snippets and full cases are off.
+- **The web page** (`web/index.html`, `web/assets/`) is plain HTML, CSS and JavaScript, no
+  framework. It has three views with addresses that can be shared and work with the back
+  button: home (`#/`), results (`#/search?q=...`) and the case reader (`#/case/ID?q=...`).
+  - Home: the search box with autocomplete (keys ↑ ↓ Enter Esc), example queries, the
+    numbers of the index.
+  - Results: match count and time, result cards with a snippet and a relevance bar, the query
+    as parsed (word AND word), pages.
+  - Case reader: the case typeset like a law report, with citation, date, court and PageRank,
+    long head matter folded, the query words highlighted and a "next / previous match" button.
+  - If the server cannot be reached (e.g. `index.html` opened as a file), the page uses
+    built-in demo data and says so in a small label.
 
-Code: `src/server_main.cpp`, the `server` target in `CMakeLists.txt`. Done by Tahreem Zafar.
+Code: `src/server_main.cpp`, the `server` target in `CMakeLists.txt`, `web/`. Server started
+by Tahreem Zafar (`/api/health`, `/api/complete`); search, case and page endpoints and the web
+page by Umar Hayat Ali.
 
 **Commands:**
 
@@ -1011,8 +1050,14 @@ the 100 ms target for a suggestion. On the full dataset the trie answers in abou
 (section 9). The server start on the full dataset should take about 0.3 s (0.1 s to load
 the index and 0.18 s for the trie, sections 8 and 9); not yet measured with the server.
 
-Next: `/api/search?q=...` (ranked results as JSON) and the web page with the search box
-that shows these suggestions while typing.
+Full dataset with the web page (measured with `curl`, warm cache):
+
+| Request | Time |
+|---|---|
+| Server start (index, trie, word vectors) | about 0.4 s |
+| `/api/search?q=breach of contract` (search part, `ms`) | about 50-60 ms |
+| `/api/search?q=negligence`, whole request with 10 snippets | about 0.3 s |
+| `/api/search?q=stolen automobile&semantic=1` | 461 cases instead of 309, search 42 ms |
 
 ## 11. Semantic search
 
