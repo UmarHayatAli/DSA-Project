@@ -32,6 +32,7 @@ This README has three parts:
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
+| Web server: autocomplete | `build/server` loads the index once and answers `/api/complete?q=...` with suggestions as JSON, for the search box of the web UI |
 
 **Part 1 (lexicon, forward index, inverted index), the barrels, search and autocomplete are
 complete** and tested on the full dataset: 7 test programs pass and all 5 index checks print
@@ -51,8 +52,9 @@ start.
 | B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `autocomplete_main.cpp`, `test_trie.cpp` | ✅ Done (section 9), 0.001 ms per suggestion |
 | C: Semantic search | | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
 
-**Part B: autocomplete** is done: see section 9. The web UI (16 Dec) can call
-`SearchEngine::complete(typed)` on every key press.
+**Part B: autocomplete** is done: see section 9. The web server (section 10) already
+answers `/api/complete?q=...` with it, so the web UI can ask for suggestions on every key
+press.
 
 **Part C: semantic search.** The course requires the GloVe 6B 100d vectors and our own
 cosine similarity (no LLMs, no ML libraries).
@@ -68,7 +70,7 @@ cosine similarity (no LLMs, no ML libraries).
 **Every part:** start with `git switch main`, `git pull`, then work on your own branch. Add
 your files to `CMakeLists.txt` (if Git shows a conflict there, keep both sides). Add unit
 tests; `ctest --test-dir build` must pass. Measure on the full dataset, add a section to
-Part 3 of this README (9. Autocomplete, 10. Semantic search: what it is, how it is done,
+Part 3 of this README (11. Semantic search: what it is, how it is done,
 commands, result), then merge into `main`.
 
 ### Left (after the next step)
@@ -76,7 +78,7 @@ commands, result), then merge into `main`.
 | Part | Requirement from the course description | Deadline |
 |---|---|---|
 | Adding documents | New cases as JSON / text / from the UI, indexed in under 1 minute, search keeps working | 16 Dec |
-| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend | 16 Dec |
+| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend. **Started:** server with `/api/health` and `/api/complete` (section 10); left: `/api/search`, the web page | 16 Dec |
 | Deployment | Docker on Render | 16 Dec |
 | Limits | At most 2 GB RAM; at least 20 Git commits, from every member | 16 Dec |
 
@@ -199,6 +201,23 @@ build/autocomplete index_sample negl
 Expected: `7 suggestions`, starting with `neglect  (in 28 cases)`. Run
 `build/autocomplete index_sample` without text to type several (an empty line quits).
 
+Then start the web server on the sample (it keeps running; `Ctrl+C` stops it):
+
+```
+build/server index_sample
+```
+
+Expected: `loaded 200 cases, 17516 words` and `listening on http://localhost:8080`. In a
+second terminal:
+
+```
+curl.exe "http://localhost:8080/api/complete?q=negl"
+```
+
+Expected: `{"ms":...,"query":"negl","suggestions":["neglect","neglected","negligence",...]}`
+(7 suggestions). You can
+also open that address in the browser.
+
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
 
@@ -266,6 +285,7 @@ Git rules:
 | `Error: cannot open data/cases.jsonl` | Full dataset not downloaded yet (Step 6). Use the sample. |
 | Terminal looks frozen | You clicked inside it ("Select" mode). Press `Esc`. |
 | A test or `CHECK` fails after `git pull` | Recompile (`cmake --build build`), then build the indexes again. |
+| `cannot listen on port 8080` | Another program (or an old `server`) uses the port. Stop it, or give another port: `build/server index_sample 8090`. |
 
 ### Project structure
 
@@ -292,6 +312,7 @@ DSA-Project/
     build_index.cpp         main program: builds and checks all index files
     search_main.cpp         search program: search the index from the terminal
     autocomplete_main.cpp   autocomplete program: finish typed words from the terminal
+    server_main.cpp         web server: answers /api/... requests with JSON
     docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
     barrels.cpp, search.cpp, trie.cpp
   tests/
@@ -331,7 +352,8 @@ At the end it checks its own output and prints one `CHECK OK` line per part.
 `.bin` files are used by the program; `.txt` files show the same data as readable text.
 
 A second program, `search`, loads these files and answers queries (section 8). A third,
-`autocomplete`, finishes the word being typed (section 9).
+`autocomplete`, finishes the word being typed (section 9). A fourth, `server`, answers the
+same questions over HTTP for the web UI (section 10).
 
 ## 1. Dataset download
 
@@ -900,6 +922,80 @@ it kept, capitals, nothing after a space or punctuation).
 
 Times change between runs; the slowest single call is usually the laptop pausing the program,
 not the trie (all 157,149 suggestions together take about 0.15-0.2 s).
+
+## 10. Web server (autocomplete endpoint)
+
+**What it is:** the first part of the web UI. `build/server` loads the index **once** and
+then answers HTTP requests with JSON, so a web page can ask for suggestions on every key
+press without starting a program each time. Example on the sample:
+
+```
+build/server index_sample                 (port 8080; build/server index_sample 8090 for another)
+
+GET /api/complete?q=Breach of contr&k=3
+{"ms":0.028,"query":"Breach of contr","suggestions":["Breach of contra","Breach of contract","Breach of contrary"]}
+```
+
+| Endpoint | Answer |
+|---|---|
+| `GET /api/health` | `{"status":"ok","cases":200,"words":17516,"loadMs":21.2}`: the server is up and what it loaded |
+| `GET /api/complete?q=TEXT` | up to 10 ways to finish the last word of `TEXT` (section 9), most frequent first |
+| `GET /api/complete?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
+
+**How it is done:**
+
+- [cpp-httplib](https://github.com/yhirose/cpp-httplib) (`third_party/httplib.h`, one
+  header, MIT licence) is the HTTP server. On Windows it also needs the socket library
+  `ws2_32` and threads, added to the `server` target in `CMakeLists.txt`.
+- `main()` opens a `SearchEngine` (section 8), which also builds the trie, before the server
+  starts. A missing or wrong index folder stops the program with the same error as `search`.
+- `/api/complete` calls `SearchEngine::complete(q, k)` and returns its list unchanged: only
+  the last word is completed, the text before it stays as typed, and nothing is suggested
+  after a space. The server answers requests on several threads; that is safe because
+  `complete()` is `const` and only reads the trie.
+- JSON is written with nlohmann/json (`third_party/json.hpp`).
+- Wrong requests do not crash the server:
+
+  | Request | Answer |
+  |---|---|
+  | `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
+  | `q` longer than 200 characters | `400`, `{"error":"q is longer than 200 characters"}` |
+  | `k` not a whole number from 1 to 50 | `400`, `{"error":"k must be a whole number from 1 to 50"}` |
+  | bytes in `q` that are not valid UTF-8 | `200`; they are written as `�` in the JSON instead of failing |
+  | very long URL (over about 8 KB) | `414`, refused by cpp-httplib |
+  | unknown path | `404` |
+
+- Every request is printed on one line: status, path and `q`.
+
+Code: `src/server_main.cpp`, the `server` target in `CMakeLists.txt`. Done by Tahreem Zafar.
+
+**Commands:**
+
+```
+build/server index_sample                                   start on the sample
+build/server index                                          start on the full dataset
+curl.exe "http://localhost:8080/api/health"
+curl.exe "http://localhost:8080/api/complete?q=negl"
+curl.exe "http://localhost:8080/api/complete?q=breach%20of%20contr&k=5"
+```
+
+(`%20` is a space in a URL; a browser adds it by itself.)
+
+**Result** (sample, measured with `curl` on the same laptop, 10 requests per text):
+
+| | |
+|---|---|
+| Server start (load index + build trie) | about 20-40 ms |
+| `complete()` inside the server (`ms` in the answer) | 0.01-0.03 ms |
+| Whole request seen by `curl` (connect + answer) | about 9-11 ms on average, at most about 24 ms |
+
+Almost all of a request's time is the HTTP connection, not the trie, so it stays far below
+the 100 ms target for a suggestion. On the full dataset the trie answers in about 0.001 ms
+(section 9). The server start on the full dataset should take about 0.3 s (0.1 s to load
+the index and 0.18 s for the trie, sections 8 and 9); not yet measured with the server.
+
+Next: `/api/search?q=...` (ranked results as JSON) and the web page with the search box
+that shows these suggestions while typing.
 
 ## Whole build on the full dataset (measured)
 
