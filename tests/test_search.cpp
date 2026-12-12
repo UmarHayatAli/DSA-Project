@@ -187,6 +187,24 @@ int main() {
     r = engine.search("fraud");
     check("scores are positive", !r.top.empty() && r.top.back().score > 0);
 
+    // ----- autocomplete: finish the last word of the query -----
+    using Strings = std::vector<std::string>;
+    check("autocomplete: one word", engine.complete("tres") == Strings({"trespass"}));
+    check("autocomplete: most frequent first (lease in 2 cases, lee in 1)",
+          engine.complete("le") == Strings({"lease", "lee"}));
+    check("autocomplete: only the last word is completed, the rest stays as typed",
+          engine.complete("Breach con") == Strings({"Breach contract"}) &&
+              engine.complete("lease and pay") == Strings({"lease and payment"}));
+    check("autocomplete: capitals in the last word do not matter",
+          engine.complete("TRES") == Strings({"trespass"}));
+    check("autocomplete: k limits the suggestions", engine.complete("le", 1) == Strings({"lease"}));
+    check("autocomplete: nothing after a space, punctuation or an empty query",
+          engine.complete("lease ").empty() && engine.complete("lease,").empty() &&
+              engine.complete("").empty());
+    check("autocomplete: nothing for a prefix of no word", engine.complete("zebr").empty());
+    check("autocomplete: the trie holds every lexicon word",
+          engine.trie().wordCount() == engine.lexicon().size() && engine.trie().contains("bailment"));
+
     SearchEngine missing;
     std::string missingError;
     check("opening a folder without an index fails",

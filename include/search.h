@@ -35,6 +35,10 @@
 //                + RECENT_WEIGHT x how recent the decision is (0 oldest, 1 newest)
 //                + SUPREME_WEIGHT if the case is from the Supreme Court
 // The top results are kept with partial sorting (no full sort of all matches).
+//
+// AUTOCOMPLETE: open() also builds a trie of every lexicon word (trie.h).
+// complete("breach of con") finishes the LAST word of what is typed, the most
+// frequent words first: "breach of contract", "breach of control", ...
 // ---------------------------------------------------------------
 #pragma once
 
@@ -45,6 +49,7 @@
 #include "barrels.h"
 #include "docindex.h"
 #include "lexicon.h"
+#include "trie.h"
 
 // Ranking weights (see above).
 const double BM25_K1 = 1.2;
@@ -73,6 +78,11 @@ struct SearchResults {
 
 class SearchEngine {
 public:
+    SearchEngine() = default;
+    // The trie points to lexicon_, so an engine must not be copied.
+    SearchEngine(const SearchEngine&) = delete;
+    SearchEngine& operator=(const SearchEngine&) = delete;
+
     // Load lexicon.bin, docindex.bin and the barrel table from `indexDir`
     // (the folder written by build_index). Returns false and a message in
     // `error` if a file is missing or the files do not belong together.
@@ -82,8 +92,16 @@ public:
     // at most `maxResults` of them.
     SearchResults search(const std::string& query, size_t maxResults = 10);
 
+    // Autocomplete: up to `k` ways to finish the last word of `typed`, the
+    // most frequent words first, each returned as the whole query
+    // ("Breach of con" -> "Breach of contract", ...; the text before the last
+    // word stays as typed). Nothing if `typed` is empty or ends with a space
+    // or punctuation (the last word is already finished).
+    std::vector<std::string> complete(const std::string& typed, size_t k = TRIE_TOP_K) const;
+
     const DocIndex& docs() const { return docs_; }
     const Lexicon& lexicon() const { return lexicon_; }
+    const Trie& trie() const { return trie_; }
 
 private:
     double metadataFactor(uint32_t docID) const;
@@ -91,6 +109,7 @@ private:
     Lexicon lexicon_;
     DocIndex docs_;
     BarrelReader barrels_;
+    Trie trie_;                // every lexicon word, for complete()
     double avgLength_ = 1;
     uint32_t minYear_ = 0, maxYear_ = 0;
 };

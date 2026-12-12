@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 
 #include "forward_index.h"   // hitPosition, hitInTitle
@@ -47,7 +48,28 @@ bool SearchEngine::open(const std::string& indexDir, std::string& error) {
     }
     avgLength_ = docs_.size() > 0 ? std::max(1.0, totalWords / docs_.size()) : 1.0;
     if (minYear_ > maxYear_) minYear_ = maxYear_ = 0;
+
+    trie_.build(lexicon_);   // for autocomplete
     return true;
+}
+
+std::vector<std::string> SearchEngine::complete(const std::string& typed, size_t k) const {
+    // The last word = the letters and digits at the end of `typed` (the same
+    // characters the tokenizer keeps in a word).
+    auto inWord = [](char c) {
+        unsigned char u = static_cast<unsigned char>(c);
+        return u < 128 && std::isalnum(u);
+    };
+    size_t start = typed.size();
+    while (start > 0 && inWord(typed[start - 1])) start--;
+
+    std::vector<std::string> result;
+    const std::string partial = typed.substr(start);
+    if (partial.empty() || partial.size() > MAX_WORD_LENGTH) return result;
+    for (const Suggestion& s : trie_.suggest(partial, k)) {
+        result.push_back(typed.substr(0, start) + s.word);
+    }
+    return result;
 }
 
 double SearchEngine::metadataFactor(uint32_t docID) const {

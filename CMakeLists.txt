@@ -48,6 +48,7 @@ add_executable(build_index
 add_executable(search
     src/search_main.cpp
     src/search.cpp
+    src/trie.cpp
     src/docindex.cpp
     src/tokenizer.cpp
     src/lexicon.cpp
@@ -89,6 +90,7 @@ add_executable(test_barrels
 add_executable(test_search
     tests/test_search.cpp
     src/search.cpp
+    src/trie.cpp
     src/docindex.cpp
     src/tokenizer.cpp
     src/lexicon.cpp
