@@ -49,6 +49,8 @@ add_executable(build_index
 add_executable(search
     src/search_main.cpp
     src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
     src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
@@ -63,6 +65,8 @@ add_executable(search
 add_executable(autocomplete
     src/autocomplete_main.cpp
     src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
     src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
@@ -77,6 +81,8 @@ add_executable(autocomplete
 add_executable(server
     src/server_main.cpp
     src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
     src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
@@ -97,6 +103,8 @@ endif()
 add_executable(similar
     src/similar_main.cpp
     src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
     src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
@@ -140,6 +148,8 @@ add_executable(test_barrels
 add_executable(test_search
     tests/test_search.cpp
     src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
     src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
@@ -165,6 +175,20 @@ add_executable(test_added
     src/forward_index.cpp
     src/tokenizer.cpp
     src/lexicon.cpp
+)
+add_executable(test_add_cases
+    tests/test_add_cases.cpp
+    src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
+    src/semantic.cpp
+    src/trie.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
 )
 add_executable(test_indexer
     tests/test_indexer.cpp
@@ -193,6 +217,7 @@ if(MINGW)
     target_link_options(test_semantic PRIVATE -static)
     target_link_options(test_indexer PRIVATE -static)
     target_link_options(test_added PRIVATE -static)
+    target_link_options(test_add_cases PRIVATE -static)
 endif()
 
 # Lets us run all tests with the command:  ctest --test-dir build
@@ -207,3 +232,4 @@ add_test(NAME trie COMMAND test_trie)
 add_test(NAME semantic COMMAND test_semantic)
 add_test(NAME indexer COMMAND test_indexer)
 add_test(NAME added COMMAND test_added)
+add_test(NAME add_cases COMMAND test_add_cases)

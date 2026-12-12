@@ -12,8 +12,11 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <set>
 
 #include "forward_index.h"   // hitPosition, hitInTitle
+#include "indexer.h"         // indexCase, tokenizeCase (adding cases)
 #include "tokenizer.h"
 
 bool SearchEngine::open(const std::string& indexDir, std::string& error) {
@@ -29,11 +32,40 @@ bool SearchEngine::open(const std::string& indexDir, std::string& error) {
         error = "cannot load the barrels in " + indexDir;
         return false;
     }
-    if (barrels_.size() != lexicon_.size()) {
+    // The barrels hold the words of the built cases; words that only added
+    // cases have come after them in the lexicon (wordID >= barrels_.size()).
+    if (barrels_.size() > lexicon_.size()) {
         error = "the barrels and the lexicon in " + indexDir + " do not belong together";
         return false;
     }
+    const uint32_t baseWords = static_cast<uint32_t>(barrels_.size());
+    if (!added_.load(indexDir, static_cast<uint32_t>(docs_.size()), baseWords, error)) {
+        return false;
+    }
+    for (uint32_t w = baseWords; w < lexicon_.size(); w++) {
+        if (!added_.find(w)) {
+            error = "word \"" + lexicon_.get(w).word + "\" is in the lexicon but in no barrel of " +
+                    indexDir + " (added.bin is missing or old)";
+            return false;
+        }
+    }
+    dir_ = indexDir;
 
+    computeStats();
+    trie_.build(lexicon_);   // for autocomplete
+
+    // Word vectors for semantic search: optional (made by download_glove.py).
+    // They were made for the lexicon as build_index wrote it, so they are
+    // checked against the built words; added words simply have no vector.
+    vectors_ = WordVectors();
+    const std::string vectorsPath = indexDir + "/vectors.bin";
+    if (std::filesystem::exists(vectorsPath) && !vectors_.load(vectorsPath, baseWords, error)) {
+        return false;
+    }
+    return true;
+}
+
+void SearchEngine::computeStats() {
     // Average case length (for BM25) and the range of years (for recency).
     double totalWords = 0;
     minYear_ = UINT32_MAX;
@@ -49,18 +81,129 @@ bool SearchEngine::open(const std::string& indexDir, std::string& error) {
     }
     avgLength_ = docs_.size() > 0 ? std::max(1.0, totalWords / docs_.size()) : 1.0;
     if (minYear_ > maxYear_) minYear_ = maxYear_ = 0;
-
-    trie_.build(lexicon_);   // for autocomplete
-
-    // Word vectors for semantic search: optional (made by download_glove.py).
     maxSemanticDf_ = static_cast<uint32_t>(SEMANTIC_MAX_DF_SHARE * docs_.size());
-    vectors_ = WordVectors();
-    const std::string vectorsPath = indexDir + "/vectors.bin";
-    if (std::filesystem::exists(vectorsPath) &&
-        !vectors_.load(vectorsPath, lexicon_.size(), error)) {
-        return false;
+}
+
+bool SearchEngine::readList(uint32_t wordID, PostingList& list) {
+    list.wordID = wordID;
+    list.docs.clear();
+    if (wordID < barrels_.size() && !barrels_.read(wordID, list)) return false;
+    // Added cases have bigger docIDs than all built ones: appending keeps the
+    // list sorted by docID.
+    if (const PostingList* more = added_.find(wordID)) {
+        list.docs.insert(list.docs.end(), more->docs.begin(), more->docs.end());
     }
     return true;
+}
+
+bool SearchEngine::addCases(const std::vector<nlohmann::json>& cases, AddResult& result,
+                            std::string& error) {
+    namespace fs = std::filesystem;
+    auto start = std::chrono::steady_clock::now();
+    result = AddResult();
+    if (dir_.empty()) {
+        error = "no index is open";
+        return false;
+    }
+
+    // Work on copies: the engine only changes once every file is written.
+    Lexicon lex = lexicon_;
+    DocIndex docs = docs_;
+    AddedBarrel added = added_;
+
+    std::set<uint64_t> capIds;   // CAP ids already in the index (0 = none, e.g. plain text)
+    for (uint32_t d = 0; d < docs.size(); d++) {
+        if (docs.get(d).capId != 0) capIds.insert(docs.get(d).capId);
+    }
+    const std::string textPath = dir_ + "/added.jsonl";
+    std::error_code ec;
+    uint64_t offset = fs::exists(textPath) ? fs::file_size(textPath, ec) : 0;
+    if (ec) {
+        error = "cannot read the size of " + textPath;
+        return false;
+    }
+    const size_t wordsBefore = lex.size();
+    result.firstDocID = static_cast<uint32_t>(docs.size());
+
+    std::string newLines;   // what is appended to added.jsonl
+    std::vector<Token> tokens;
+    std::vector<uint32_t> wordIDs;
+    ForwardDoc record;
+    for (size_t i = 0; i < cases.size(); i++) {
+        const nlohmann::json& c = cases[i];
+        const std::string which = "case " + std::to_string(i + 1);
+        if (!c.is_object()) {
+            result.skipped.push_back(which + ": not a JSON object");
+            continue;
+        }
+        uint64_t capId = 0;
+        if (c.contains("id") && c["id"].is_number_integer()) capId = c["id"].get<uint64_t>();
+        if (capId != 0 && capIds.count(capId)) {
+            result.skipped.push_back(which + ": CAP id " + std::to_string(capId) +
+                                     " is already in the index");
+            continue;
+        }
+        if (tokenizeCase(c, tokens), tokens.empty()) {
+            result.skipped.push_back(which + ": no text (name, head matter or opinions)");
+            continue;
+        }
+        // One line of added.jsonl (dump() never writes a line break inside).
+        const std::string line =
+            c.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        indexCase(c, offset, static_cast<uint32_t>(line.size()), docs, lex, tokens, wordIDs,
+                  record);
+        if (!added.add(record)) {
+            error = "internal error: docID " + std::to_string(record.docID) + " out of order";
+            return false;
+        }
+        newLines += line;
+        newLines += '\n';
+        offset += line.size() + 1;
+        if (capId != 0) capIds.insert(capId);
+        result.added++;
+    }
+    result.newWords = static_cast<uint32_t>(lex.size() - wordsBefore);
+    auto finish = [&]() {
+        result.milliseconds = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - start).count();
+        return true;
+    };
+    if (result.added == 0) return finish();
+
+    // 1. Write the new lexicon, document index and added barrel as .tmp files.
+    const std::string lexPath = dir_ + "/lexicon.bin", docPath = dir_ + "/docindex.bin";
+    const std::string addPath = addedBarrelPath(dir_);
+    if (!lex.saveBinary(lexPath + ".tmp") || !docs.saveBinary(docPath + ".tmp")) {
+        error = "could not write the lexicon or the document index in " + dir_;
+        return false;
+    }
+    if (!added.write(addPath + ".tmp", error)) return false;
+
+    // 2. Append the cases' text (the document index points into it).
+    {
+        std::ofstream text(textPath, std::ios::binary | std::ios::app);
+        if (!text || !text.write(newLines.data(), static_cast<std::streamsize>(newLines.size()))) {
+            error = "could not write " + textPath;
+            return false;
+        }
+    }
+
+    // 3. Replace the old files (each rename is one step).
+    for (const std::string& path : {addPath, docPath, lexPath}) {
+        fs::rename(path + ".tmp", path, ec);
+        if (ec) {
+            error = "could not replace " + path + ": " + ec.message();
+            return false;
+        }
+    }
+
+    // 4. Use the new index in memory.
+    lexicon_ = std::move(lex);
+    docs_ = std::move(docs);
+    added_ = std::move(added);
+    trie_.build(lexicon_);
+    computeStats();
+    return finish();
 }
 
 std::vector<SimilarWord> SearchEngine::similarTo(uint32_t wordID) const {
@@ -229,7 +372,7 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults, 
     // 4. Read the list of every word; merge each group's lists into one.
     std::vector<PostingList> lists(termWord.size());
     for (size_t t = 0; t < termWord.size(); t++) {
-        if (!barrels_.read(termWord[t], lists[t])) return finish();
+        if (!readList(termWord[t], lists[t])) return finish();
     }
     std::vector<GroupList> groups(m);
     for (size_t g = 0; g < m; g++) mergeGroup(groupTerms[g], lists, groups[g]);

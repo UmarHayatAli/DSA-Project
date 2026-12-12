@@ -561,6 +561,15 @@ int main(int argc, char* argv[]) {
     }
     fs::create_directories(outDir);
 
+    // A new index starts without added cases (add_cases): the old added barrel
+    // belongs to the old index. Their text stays in added.jsonl, so they can be
+    // added again.
+    fs::remove(outDir + "/added.bin");
+    if (fs::exists(outDir + "/added.jsonl")) {
+        std::cout << "note: cases added earlier are not in the new index; they are still in "
+                  << outDir << "/added.jsonl (add them again with add_cases)\n";
+    }
+
     std::string fwdBin = outDir + "/forward.bin", fwdOff = outDir + "/forward_off.bin";
     std::string fwdTxt = outDir + "/forward.txt";
     ForwardIndexWriter forward;

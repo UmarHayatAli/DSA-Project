@@ -68,10 +68,21 @@ bool AddedBarrel::load(const std::string& dir, uint32_t totalDocs, uint32_t base
 
 bool AddedBarrel::save(const std::string& dir, std::string& error) const {
     const std::string path = addedBarrelPath(dir), tmp = path + ".tmp";
+    if (!write(tmp, error)) return false;
+    std::error_code ec;
+    fs::rename(tmp, path, ec);   // replaces the old added.bin in one step
+    if (ec) {
+        error = "could not replace " + path + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool AddedBarrel::write(const std::string& path, std::string& error) const {
     {
-        std::ofstream out(tmp, std::ios::binary);
+        std::ofstream out(path, std::ios::binary);
         if (!out) {
-            error = "cannot create " + tmp;
+            error = "cannot create " + path;
             return false;
         }
         writeU32(out, ADDED_MAGIC);
@@ -90,15 +101,9 @@ bool AddedBarrel::save(const std::string& dir, std::string& error) const {
             }
         }
         if (!out) {
-            error = "could not write " + tmp;
+            error = "could not write " + path;
             return false;
         }
-    }
-    std::error_code ec;
-    fs::rename(tmp, path, ec);   // replaces the old added.bin in one step
-    if (ec) {
-        error = "could not replace " + path + ": " + ec.message();
-        return false;
     }
     return true;
 }

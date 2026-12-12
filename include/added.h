@@ -58,6 +58,10 @@ public:
     // Write the barrel to <dir>/added.bin (through added.bin.tmp).
     bool save(const std::string& dir, std::string& error) const;
 
+    // Write the barrel to exactly `path` (no renaming; save() uses it, and
+    // SearchEngine::addCases writes all its files first and renames them last).
+    bool write(const std::string& path, std::string& error) const;
+
     // Add the forward record of one new case. Its docID must be the next one
     // (baseDocs + numDocs()), so every list stays sorted by docID.
     bool add(const ForwardDoc& record);

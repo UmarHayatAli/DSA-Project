@@ -52,6 +52,18 @@
 // Words in more than SEMANTIC_MAX_DF_SHARE of all cases ("the", "court") are
 // never expanded and never added: they would match almost every case.
 // Without semantic search every group is one word, exactly as before.
+//
+// ADDING CASES (addCases): new cases are indexed with the same steps as
+// build_index (indexer.h) and can be searched at once, without rebuilding:
+//   - the lexicon and the document index grow (new docIDs and wordIDs come
+//     after the built ones) and are saved again,
+//   - the cases' word lists go to the added barrel (added.h); the 20 big
+//     barrels are never changed,
+//   - the cases' JSON lines are appended to <index>/added.jsonl (the document
+//     index points there for added cases, like it points into cases.jsonl
+//     for built ones),
+//   - the trie, the average case length and the year range are updated.
+// search() reads every word's list from its barrel AND the added barrel.
 // ---------------------------------------------------------------
 #pragma once
 
@@ -59,6 +71,7 @@
 #include <string>
 #include <vector>
 
+#include "added.h"
 #include "barrels.h"
 #include "docindex.h"
 #include "lexicon.h"
@@ -105,6 +118,15 @@ struct SearchResults {
     double milliseconds = 0;                 // time of the whole search
 };
 
+// What addCases() did.
+struct AddResult {
+    uint32_t added = 0;                  // cases added
+    uint32_t firstDocID = 0;             // docID of the first added case
+    uint32_t newWords = 0;               // words that were in no case before
+    std::vector<std::string> skipped;    // one line per case NOT added, with the reason
+    double milliseconds = 0;             // time of the whole addition (with saving)
+};
+
 class SearchEngine {
 public:
     SearchEngine() = default;
@@ -142,6 +164,19 @@ public:
     std::vector<Suggestion> suggestLastWord(const std::string& typed, size_t k,
                                             size_t& lastWordStart) const;
 
+    // Add new cases (each a JSON object like one line of cases.jsonl) to the
+    // open index and save it.
+    // A case is skipped (with the reason in result.skipped) if it is not a
+    // JSON object, has no text, or its CAP id is already in the index.
+    // All files are written first as .tmp and only then replace the old ones,
+    // so if writing fails (false + `error`) the engine and its files are
+    // unchanged. Not thread-safe: no search may run at the same time.
+    bool addCases(const std::vector<nlohmann::json>& cases, AddResult& result, std::string& error);
+
+    // Cases added with addCases (also in earlier runs), and whether a docID is one.
+    uint32_t addedCases() const { return added_.numDocs(); }
+    bool isAdded(uint32_t docID) const { return docID >= added_.baseDocs(); }
+
     const DocIndex& docs() const { return docs_; }
     const Lexicon& lexicon() const { return lexicon_; }
     const Trie& trie() const { return trie_; }
@@ -150,11 +185,17 @@ public:
 
 private:
     double metadataFactor(uint32_t docID) const;
+    // A word's list: from its barrel (built cases) plus the added barrel.
+    bool readList(uint32_t wordID, PostingList& list);
+    // Average case length, year range and the semantic df limit, from docs_.
+    void computeStats();
 
     Lexicon lexicon_;
     DocIndex docs_;
     BarrelReader barrels_;
-    Trie trie_;                // every lexicon word, for complete()
+    AddedBarrel added_;        // lists of the cases added after build_index
+    std::string dir_;          // the open index folder (addCases writes there)
+    Trie trie_;               // every lexicon word, for complete()
     WordVectors vectors_;      // GloVe vectors of lexicon words (may be empty)
     uint32_t maxSemanticDf_ = 0;   // words in more cases are not used by semantic search
     double avgLength_ = 1;
