@@ -77,7 +77,7 @@ const double SUPREME_WEIGHT = 0.1;     // Supreme Court: + 0.1
 
 // Semantic search (see above).
 const size_t SEMANTIC_EXTRA_WORDS = 3;         // similar words added per query word
-const double SEMANTIC_MIN_SIMILARITY = 0.6;    // cosine needed to be added
+const double SEMANTIC_MIN_SIMILARITY = 0.7;    // cosine needed to be added (0.6 added noise)
 const double SEMANTIC_WEIGHT = 0.5;            // a similar word's hit: 0.5 x similarity
 const double SEMANTIC_MAX_DF_SHARE = 0.5;      // words in more cases are not used
 

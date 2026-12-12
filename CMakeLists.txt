@@ -92,6 +92,20 @@ if(WIN32)
     target_link_libraries(server PRIVATE ws2_32)
 endif()
 
+# similar: shows the words most similar to a word (GloVe vectors, cosine).
+add_executable(similar
+    src/similar_main.cpp
+    src/search.cpp
+    src/semantic.cpp
+    src/trie.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
+)
+
 # Unit tests.
 add_executable(test_tokenizer
     tests/test_tokenizer.cpp
@@ -151,6 +165,7 @@ if(MINGW)
     target_link_options(search PRIVATE -static)
     target_link_options(autocomplete PRIVATE -static)
     target_link_options(server PRIVATE -static)
+    target_link_options(similar PRIVATE -static)
     target_link_options(test_tokenizer PRIVATE -static)
     target_link_options(test_lexicon PRIVATE -static)
     target_link_options(test_forward_index PRIVATE -static)
