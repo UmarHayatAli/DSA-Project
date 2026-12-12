@@ -32,7 +32,7 @@ This README has three parts:
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
-| Web server: autocomplete | `build/server` loads the index once and answers `/api/complete?q=...` with suggestions as JSON, for the search box of the web UI |
+| Web server: autocomplete + search | `build/server` loads the index once and answers `/api/complete?q=...` (suggestions) and `/api/search?q=...` (ranked cases) as JSON, for the web UI |
 
 **Part 1 (lexicon, forward index, inverted index), the barrels, search and autocomplete are
 complete** and tested on the full dataset: 7 test programs pass and all 5 index checks print
@@ -78,7 +78,7 @@ commands, result), then merge into `main`.
 | Part | Requirement from the course description | Deadline |
 |---|---|---|
 | Adding documents | New cases as JSON / text / from the UI, indexed in under 1 minute, search keeps working | 16 Dec |
-| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend. **Started:** server with `/api/health` and `/api/complete` (section 10); left: `/api/search`, the web page | 16 Dec |
+| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend. **Started:** server with `/api/health`, `/api/complete` and `/api/search` (section 10); left: the web page | 16 Dec |
 | Deployment | Docker on Render | 16 Dec |
 | Limits | At most 2 GB RAM; at least 20 Git commits, from every member | 16 Dec |
 
@@ -215,8 +215,14 @@ curl.exe "http://localhost:8080/api/complete?q=negl"
 ```
 
 Expected: `{"ms":...,"query":"negl","suggestions":["neglect","neglected","negligence",...]}`
-(7 suggestions). You can
-also open that address in the browser.
+(7 suggestions). Then search through the server:
+
+```
+curl.exe "http://localhost:8080/api/search?q=negligence"
+```
+
+Expected: `"totalMatches":13` and 10 results, the first one `"title":"Palmer v. Ashley"`.
+You can also open these addresses in the browser.
 
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
@@ -923,17 +929,24 @@ it kept, capitals, nothing after a space or punctuation).
 Times change between runs; the slowest single call is usually the laptop pausing the program,
 not the trie (all 157,149 suggestions together take about 0.15-0.2 s).
 
-## 10. Web server (autocomplete endpoint)
+## 10. Web server (autocomplete and search endpoints)
 
 **What it is:** the first part of the web UI. `build/server` loads the index **once** and
 then answers HTTP requests with JSON, so a web page can ask for suggestions on every key
-press without starting a program each time. Example on the sample:
+press and run a search without starting a program each time. Examples on the sample:
 
 ```
 build/server index_sample                 (port 8080; build/server index_sample 8090 for another)
 
 GET /api/complete?q=Breach of contr&k=3
 {"ms":0.028,"query":"Breach of contr","suggestions":["Breach of contra","Breach of contract","Breach of contrary"]}
+
+GET /api/search?q=negligence&n=2                 (the real answer is on one line, keys sorted)
+{"ms":0.24,"query":"negligence","words":["negligence"],"unknownWords":[],"totalMatches":13,
+ "results":[{"rank":1,"docID":133,"title":"Palmer v. Ashley","citation":"3 Ark. 75",
+             "date":"1840-07-00","court":"Supreme","score":10.13},
+            {"rank":2,"docID":116,"title":"Jones v. Buzzard","citation":"2 Ark. 415",
+             "date":"1840-07-00","court":"Supreme","score":9.44}]}
 ```
 
 | Endpoint | Answer |
@@ -941,6 +954,8 @@ GET /api/complete?q=Breach of contr&k=3
 | `GET /api/health` | `{"status":"ok","cases":200,"words":17516,"loadMs":21.2}`: the server is up and what it loaded |
 | `GET /api/complete?q=TEXT` | up to 10 ways to finish the last word of `TEXT` (section 9), most frequent first |
 | `GET /api/complete?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
+| `GET /api/search?q=QUERY` | the 10 best cases that contain every word of `QUERY` (section 8): rank, docID, title, citation, date, court, score; plus the cleaned `words`, the `unknownWords` (in no case, so no match), `totalMatches` and the search time `ms` |
+| `GET /api/search?q=QUERY&n=N` | the `N` best cases, `N` from 1 to 50 |
 
 **How it is done:**
 
@@ -953,14 +968,23 @@ GET /api/complete?q=Breach of contr&k=3
   the last word is completed, the text before it stays as typed, and nothing is suggested
   after a space. The server answers requests on several threads; that is safe because
   `complete()` is `const` and only reads the trie.
+- `/api/search` calls `SearchEngine::search(q, n)`, the same search and ranking as
+  `build/search`, so both give the same cases in the same order. `search()` is **not**
+  `const`: it reads the barrel files through the engine's own state. So a `std::mutex` lets
+  only **one search run at a time**; other search requests wait for it. Suggestions do not
+  wait, because `complete()` does not take the lock. The title, citation, date and court of
+  each result come from the document index (section 2), which is only read.
 - JSON is written with nlohmann/json (`third_party/json.hpp`).
 - Wrong requests do not crash the server:
 
   | Request | Answer |
   |---|---|
-  | `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
+  | `/api/complete`: `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
+  | `/api/search`: `q` missing, empty or only punctuation | `200`, empty `words` and `results` |
+  | `/api/search`: a word in no case | `200`, the word in `unknownWords`, no `results` |
   | `q` longer than 200 characters | `400`, `{"error":"q is longer than 200 characters"}` |
   | `k` not a whole number from 1 to 50 | `400`, `{"error":"k must be a whole number from 1 to 50"}` |
+  | `n` not a whole number from 1 to 50 | `400`, `{"error":"n must be a whole number from 1 to 50"}` |
   | bytes in `q` that are not valid UTF-8 | `200`; they are written as `�` in the JSON instead of failing |
   | very long URL (over about 8 KB) | `414`, refused by cpp-httplib |
   | unknown path | `404` |
@@ -977,6 +1001,8 @@ build/server index                                          start on the full da
 curl.exe "http://localhost:8080/api/health"
 curl.exe "http://localhost:8080/api/complete?q=negl"
 curl.exe "http://localhost:8080/api/complete?q=breach%20of%20contr&k=5"
+curl.exe "http://localhost:8080/api/search?q=negligence"
+curl.exe "http://localhost:8080/api/search?q=breach%20of%20contract&n=20"
 ```
 
 (`%20` is a space in a URL; a browser adds it by itself.)
@@ -994,8 +1020,22 @@ the 100 ms target for a suggestion. On the full dataset the trie answers in abou
 (section 9). The server start on the full dataset should take about 0.3 s (0.1 s to load
 the index and 0.18 s for the trie, sections 8 and 9); not yet measured with the server.
 
-Next: `/api/search?q=...` (ranked results as JSON) and the web page with the search box
-that shows these suggestions while typing.
+Search through the server (sample, 10 requests per query; `/api/search` gives the same
+cases in the same order as `build/search`):
+
+| Query | Cases found | Search in the engine (`ms`) | Whole request seen by `curl` |
+|---|---|---|---|
+| negligence | 13 | 0.1-0.2 ms | about 14 ms on average, at most about 48 ms |
+| breach of contract | 40 | 0.4-0.6 ms | about 14 ms on average, at most about 23 ms |
+| the | 200 | about 1 ms | about 11 ms on average, at most about 24 ms |
+| the of to and in | 200 | about 13 ms | about 22 ms on average, at most about 37 ms |
+
+20 search requests sent at the same time all got status `200`, with the same answer as one
+at a time. On the full dataset the engine's own search times are in section 8 (3-405 ms);
+the server adds the HTTP connection to them.
+
+Next: the web page with the search box that shows the suggestions while typing and the
+results of `/api/search`.
 
 ## Whole build on the full dataset (measured)
 
