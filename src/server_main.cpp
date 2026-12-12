@@ -12,6 +12,7 @@
 //
 // Endpoints (all answer JSON):
 //   GET /api/health     is the server up, how big is the loaded index
+//   GET /api/complete   ?q=typed text  ->  ways to finish its last word
 // ---------------------------------------------------------------
 
 #include <chrono>
@@ -66,6 +67,20 @@ int main(int argc, char* argv[]) {
                        {"cases", engine.docs().size()},
                        {"words", engine.lexicon().size()},
                        {"loadMs", loadMs}});
+    });
+
+    // Autocomplete: finishes the last word of what is typed in the search box.
+    //   GET /api/complete?q=breach of con
+    //   -> {"query":"breach of con","suggestions":["breach of contract",...],"ms":0.01}
+    // complete() is const and only reads the trie, so requests on several
+    // server threads can call it at the same time.
+    server.Get("/api/complete", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string typed = req.get_param_value("q");
+        auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::string> suggestions = engine.complete(typed);
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count();
+        sendJson(res, {{"query", typed}, {"suggestions", suggestions}, {"ms", ms}});
     });
 
     std::cout << "listening on http://localhost:" << port << "  (Ctrl+C stops)" << std::endl;
