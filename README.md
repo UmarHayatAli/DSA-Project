@@ -299,6 +299,7 @@ DSA-Project/
     test_barrels.cpp, test_search.cpp, test_trie.cpp
   third_party/
     json.hpp                nlohmann/json 3.11.3 (MIT licence)
+    httplib.h               cpp-httplib 0.70.0, web server (MIT licence, httplib_LICENSE.txt)
   sample/
     sample.jsonl            first 200 cases (in Git)
   data/                   (not in Git) downloaded zips + cases.jsonl
@@ -918,3 +919,5 @@ not the trie (all 157,149 suggestions together take about 0.15-0.2 s).
   200-case sample is included).
 - [nlohmann/json](https://github.com/nlohmann/json) 3.11.3, MIT licence
   (licence text at the top of `third_party/json.hpp`).
+- [cpp-httplib](https://github.com/yhirose/cpp-httplib) 0.70.0, MIT licence
+  (licence text in `third_party/httplib_LICENSE.txt`).
