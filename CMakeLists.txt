@@ -70,6 +70,25 @@ add_executable(autocomplete
     src/barrels.cpp
 )
 
+# server: web server (cpp-httplib) that answers search requests as JSON.
+add_executable(server
+    src/server_main.cpp
+    src/search.cpp
+    src/trie.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
+)
+# cpp-httplib uses threads, and on Windows also the socket library (ws2_32).
+find_package(Threads REQUIRED)
+target_link_libraries(server PRIVATE Threads::Threads)
+if(WIN32)
+    target_link_libraries(server PRIVATE ws2_32)
+endif()
+
 # Unit tests.
 add_executable(test_tokenizer
     tests/test_tokenizer.cpp
@@ -123,6 +142,7 @@ if(MINGW)
     target_link_options(build_index PRIVATE -static)
     target_link_options(search PRIVATE -static)
     target_link_options(autocomplete PRIVATE -static)
+    target_link_options(server PRIVATE -static)
     target_link_options(test_tokenizer PRIVATE -static)
     target_link_options(test_lexicon PRIVATE -static)
     target_link_options(test_forward_index PRIVATE -static)
