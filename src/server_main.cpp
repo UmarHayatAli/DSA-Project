@@ -15,11 +15,13 @@
 //   GET /api/complete   ?q=typed text  ->  ways to finish its last word
 //                       optional &k=N (1-50, default 10) suggestions
 // A wrong request (q too long, bad k) gets status 400 and {"error": "..."}.
+//   GET /api/search     ?q=query  ->  the cases with every word, best first
 // ---------------------------------------------------------------
 
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
 #include <string>
 
 #include "httplib.h"
@@ -117,6 +119,32 @@ int main(int argc, char* argv[]) {
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t0).count();
         sendJson(res, {{"query", typed}, {"suggestions", suggestions}, {"ms", ms}});
+    });
+
+    // Search: the cases that contain every word of the query, best first.
+    //   GET /api/search?q=breach of contract
+    //   -> {"query":..., "words":[...], "unknownWords":[...], "totalMatches":3351,
+    //       "ms":46.3, "results":[{"docID":48692,"score":40.91}, ...]}
+    // search() is not const: it reads the barrel files through the engine's
+    // own state, so only one search runs at a time (searchLock).
+    std::mutex searchLock;
+    server.Get("/api/search", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string query = req.get_param_value("q");
+        SearchResults r;
+        {
+            std::lock_guard<std::mutex> guard(searchLock);
+            r = engine.search(query);
+        }
+        json results = json::array();
+        for (const SearchHit& hit : r.top) {
+            results.push_back({{"docID", hit.docID}, {"score", hit.score}});
+        }
+        sendJson(res, {{"query", query},
+                       {"words", r.words},
+                       {"unknownWords", r.unknownWords},
+                       {"totalMatches", r.totalMatches},
+                       {"ms", r.milliseconds},
+                       {"results", results}});
     });
 
     // One line per request: status, path, time to answer.
