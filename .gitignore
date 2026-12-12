@@ -20,3 +20,6 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Index packages for deployment (scripts/pack_index.py)
+deploy/
