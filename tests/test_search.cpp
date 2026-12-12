@@ -239,6 +239,24 @@ int main() {
     check("autocomplete: the trie holds every lexicon word",
           engine.trie().wordCount() == engine.lexicon().size() && engine.trie().contains("bailment"));
 
+    // suggestLastWord(): the words of complete() with their df (used by /api/suggest).
+    {
+        size_t start = 99;
+        std::vector<Suggestion> s = engine.suggestLastWord("Breach LE", 10, start);
+        check("suggest words: only the words, with their df, most frequent first",
+              s.size() == 2 && s[0].word == "lease" && s[0].df == 2 && s[1].word == "lee" &&
+                  s[1].df == 1 && start == 7);
+        check("suggest words: a hyphen or comma also ends a word",
+              engine.suggestLastWord("breach-tres", 10, start).size() == 1 && start == 7 &&
+                  engine.suggestLastWord("contract,tres", 10, start).size() == 1 && start == 9);
+        check("suggest words: same words and order as complete()",
+              engine.suggestLastWord("le", 1, start).size() == 1 &&
+                  engine.suggestLastWord("le", 1, start)[0].word == "lease");
+        check("suggest words: nothing after a space, or an empty query",
+              engine.suggestLastWord("lease ", 10, start).empty() && start == 6 &&
+                  engine.suggestLastWord("", 10, start).empty() && start == 0);
+    }
+
     SearchEngine missing;
     std::string missingError;
     check("opening a folder without an index fails",

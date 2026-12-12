@@ -135,6 +135,13 @@ public:
     // or punctuation (the last word is already finished).
     std::vector<std::string> complete(const std::string& typed, size_t k = TRIE_TOP_K) const;
 
+    // The same suggestions as complete(), but only the words, each with its df
+    // (the web page shows "in 6635 cases"). `lastWordStart` = where the last
+    // word starts in `typed`, by the same rule as complete(): the letters and
+    // digits at its end, so "breach-negl" and "contract,negl" complete "negl".
+    std::vector<Suggestion> suggestLastWord(const std::string& typed, size_t k,
+                                            size_t& lastWordStart) const;
+
     const DocIndex& docs() const { return docs_; }
     const Lexicon& lexicon() const { return lexicon_; }
     const Trie& trie() const { return trie_; }

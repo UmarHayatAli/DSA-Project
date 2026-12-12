@@ -73,7 +73,8 @@ std::vector<SimilarWord> SearchEngine::similarTo(uint32_t wordID) const {
     return result;
 }
 
-std::vector<std::string> SearchEngine::complete(const std::string& typed, size_t k) const {
+std::vector<Suggestion> SearchEngine::suggestLastWord(const std::string& typed, size_t k,
+                                                      size_t& lastWordStart) const {
     // The last word = the letters and digits at the end of `typed` (the same
     // characters the tokenizer keeps in a word).
     auto inWord = [](char c) {
@@ -82,11 +83,17 @@ std::vector<std::string> SearchEngine::complete(const std::string& typed, size_t
     };
     size_t start = typed.size();
     while (start > 0 && inWord(typed[start - 1])) start--;
+    lastWordStart = start;
 
-    std::vector<std::string> result;
     const std::string partial = typed.substr(start);
-    if (partial.empty() || partial.size() > MAX_WORD_LENGTH) return result;
-    for (const Suggestion& s : trie_.suggest(partial, k)) {
+    if (partial.empty() || partial.size() > MAX_WORD_LENGTH) return {};
+    return trie_.suggest(partial, k);
+}
+
+std::vector<std::string> SearchEngine::complete(const std::string& typed, size_t k) const {
+    size_t start = 0;
+    std::vector<std::string> result;
+    for (const Suggestion& s : suggestLastWord(typed, k, start)) {
         result.push_back(typed.substr(0, start) + s.word);
     }
     return result;
