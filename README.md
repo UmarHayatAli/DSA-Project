@@ -54,19 +54,21 @@ suggestions while typing, results are ranked by `SearchEngine::search`, and `sem
 on similar words. Server: Tahreem Zafar (`/api/health`, `/api/complete`) and Umar Hayat Ali
 (`/api/search`, `/api/suggest`, `/api/case`, `/api/stats`, the web page).
 
-### Next step ⏳ Adding documents, web UI, deployment (deadline: 16 Dec)
+### Left ⏳ (deadline: 16 Dec, viva 18 Dec)
 
-**Every part:** start with `git switch main`, `git pull`, then work on your own branch. Add
-your files to `CMakeLists.txt` (if Git shows a conflict there, keep both sides). Add unit
-tests; `ctest --test-dir build` must pass. Add a section to Part 3 of this README (what it
-is, how it is done, commands, result), then merge into `main`.
+Everything above is done and merged into `main`. **Only these parts are left:**
 
-| Part | Requirement from the course description | Deadline |
-|---|---|---|
-| Adding documents | New cases as JSON / text / from the UI, indexed in under 1 minute, search keeps working | 16 Dec |
-| Web UI and server | cpp-httplib backend, HTML/CSS/JS frontend. ✅ **Done** (section 10); left: a "similar words" switch in the page (the API already has `semantic=1`) | 16 Dec |
-| Deployment | Docker on Render | 16 Dec |
-| Limits | At most 2 GB RAM; at least 20 Git commits, from every member | 16 Dec |
+| # | Part | What is needed | Course requirement | Member |
+|---|---|---|---|---|
+| 1 | **Adding documents** | Add new cases (a JSON file, plain text, or a form in the web page) without rebuilding everything: index them into a new small barrel plus lexicon and document-index entries, so they can be searched at once | Indexed in under 1 minute, search keeps working | not taken yet |
+| 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | not taken yet |
+| 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
+| 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
+
+**Every part:** write your name in the table when you start, `git switch main`, `git pull`,
+then work on your own branch. Add your files to `CMakeLists.txt` (if Git shows a conflict
+there, keep both sides). Add unit tests; `ctest --test-dir build` must pass. Add a section to
+Part 3 of this README (what it is, how it is done, commands, result), then merge into `main`.
 
 Viva: **18 Dec**.
 
@@ -202,8 +204,14 @@ curl.exe "http://localhost:8080/api/complete?q=negl"
 ```
 
 Expected: `{"ms":...,"query":"negl","suggestions":["neglect","neglected","negligence",...]}`
-(7 suggestions). You can
-also open that address in the browser.
+(7 suggestions). Then search through the server:
+
+```
+curl.exe "http://localhost:8080/api/search?q=negligence"
+```
+
+Expected: `"totalMatches":13` and 10 results, the first one `"title":"Palmer v. Ashley"`.
+You can also open these addresses in the browser.
 
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
@@ -956,14 +964,21 @@ build/server index                              full dataset (cases: data/cases.
 build/server index_sample 8080 sample/sample.jsonl
 ```
 
-The port can also come from the `PORT` environment variable (for deployment). Example of the
-autocomplete endpoint on the sample:
+The port can also come from the `PORT` environment variable (for deployment). Examples of
+the JSON answers on the sample:
 
 ```
 build/server index_sample                 (port 8080; build/server index_sample 8090 for another)
 
 GET /api/complete?q=Breach of contr&k=3
 {"ms":0.028,"query":"Breach of contr","suggestions":["Breach of contra","Breach of contract","Breach of contrary"]}
+
+GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sorted; snippets left out)
+{"ms":0.24,"query":"negligence","words":["negligence"],"unknownWords":[],"totalMatches":13,
+ "results":[{"rank":1,"docID":133,"title":"Palmer v. Ashley","citation":"3 Ark. 75",
+             "date":"1840-07-00","court":"Supreme","score":10.13},
+            {"rank":2,"docID":116,"title":"Jones v. Buzzard","citation":"2 Ark. 415",
+             "date":"1840-07-00","court":"Supreme","score":9.44}]}
 ```
 
 | Endpoint | Answer |
@@ -973,9 +988,11 @@ GET /api/complete?q=Breach of contr&k=3
 | `GET /api/complete?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
 | `GET /api/suggest?q=TEXT` | the same suggestions for the web page: only the last word, with its df (`{"word":"negligence","df":6635}`) |
 | `GET /api/stats` | cases, words, first and last year, whether word vectors are loaded |
-| `GET /api/search?q=TEXT&page=P&size=N` | ranked cases (section 8): docID, title, citation, date, court, score and a snippet of the text with the query words in `<mark>`; also `total`, `ms`, `unknown` words |
-| `GET /api/search?...&semantic=1` | the same with similar words (section 11); `added` lists them (word, for which query word, similarity) |
 | `GET /api/case/ID` | the full case: title, citation, date, court, PageRank, head matter and every opinion |
+| `GET /api/search?q=QUERY` | the 10 best cases that contain every word of `QUERY` (section 8): rank, docID, title, citation, date, court, score; plus the cleaned `words`, the `unknownWords` (in no case, so no match), `totalMatches` and the search time `ms`; each result also has a `snippet` of the case text with the query words in `<mark>` |
+| `GET /api/search?q=QUERY&n=N` | the `N` best cases, `N` from 1 to 50 (`size=N` is the same) |
+| `GET /api/search?...&page=P` | page `P` of the results (`rank` continues: page 2 with `n=10` starts at rank 11) |
+| `GET /api/search?...&semantic=1` | with similar words (section 11); `added` lists them (word, for which query word, similarity) |
 
 **How it is done:**
 
@@ -988,24 +1005,32 @@ GET /api/complete?q=Breach of contr&k=3
   the last word is completed, the text before it stays as typed, and nothing is suggested
   after a space. The server answers requests on several threads; that is safe because
   `complete()` is `const` and only reads the trie.
+- `/api/search` calls `SearchEngine::search(q, n)`, the same search and ranking as
+  `build/search`, so both give the same cases in the same order. `search()` is **not**
+  `const`: it reads the barrel files through the engine's own state. So a `std::mutex` lets
+  only **one search run at a time**; other search requests wait for it. Suggestions do not
+  wait, because `complete()` does not take the lock. The title, citation, date and court of
+  each result come from the document index (section 2), which is only read.
 - JSON is written with nlohmann/json (`third_party/json.hpp`).
 - Wrong requests do not crash the server:
 
   | Request | Answer |
   |---|---|
-  | `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
+  | `/api/complete`: `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
+  | `/api/search`: `q` missing, empty or only punctuation | `200`, empty `words` and `results` |
+  | `/api/search`: a word in no case | `200`, the word in `unknownWords`, no `results` |
   | `q` longer than 200 characters | `400`, `{"error":"q is longer than 200 characters"}` |
   | `k` not a whole number from 1 to 50 | `400`, `{"error":"k must be a whole number from 1 to 50"}` |
+  | `n` not a whole number from 1 to 50 | `400`, `{"error":"n must be a whole number from 1 to 50"}` |
+  | `page` not a whole number from 1 to 1000 | `400`, `{"error":"page must be a whole number from 1 to 1000"}` |
   | bytes in `q` that are not valid UTF-8 | `200`; they are written as `�` in the JSON instead of failing |
   | very long URL (over about 8 KB) | `414`, refused by cpp-httplib |
   | unknown path | `404` |
 
 - Every request is printed on one line: status, path and `q`.
-- `/api/search` runs `SearchEngine::search` (one search at a time, because it reads the barrels
-  through one file reader), then takes the asked page of the results. For each case on the
-  page it reads the case's line from `cases.jsonl` (the document index knows its byte offset)
-  and cuts a snippet of about 32 words where the most different query words are close
-  together. Everything except `<mark>` is HTML-escaped.
+- **Snippets:** for each case on the asked page, `/api/search` reads the case's line from
+  `cases.jsonl` (the document index knows its byte offset) and cuts about 32 words where the
+  most different query words are close together. Everything except `<mark>` is HTML-escaped.
 - `/api/case/ID` reads the same line and returns the head matter and opinions. A case is only
   shown if its CAP id matches the document index, so a wrong `cases.jsonl` cannot show the
   wrong case. Without `cases.jsonl` search still works, only snippets and full cases are off.
@@ -1021,18 +1046,21 @@ GET /api/complete?q=Breach of contr&k=3
   - If the server cannot be reached (e.g. `index.html` opened as a file), the page uses
     built-in demo data and says so in a small label.
 
-Code: `src/server_main.cpp`, the `server` target in `CMakeLists.txt`, `web/`. Server started
-by Tahreem Zafar (`/api/health`, `/api/complete`); search, case and page endpoints and the web
-page by Umar Hayat Ali.
+Code: `src/server_main.cpp`, the `server` target in `CMakeLists.txt`, `web/`. Server by
+Tahreem Zafar (`/api/health`, `/api/complete`, `/api/search` with ranks and input checks);
+snippets, pages and `semantic=1` in `/api/search`, `/api/suggest`, `/api/case`, `/api/stats`
+and the web page by Umar Hayat Ali.
 
 **Commands:**
 
 ```
-build/server index_sample                                   start on the sample
+build/server index_sample 8080 sample/sample.jsonl          start on the sample, open http://localhost:8080
 build/server index                                          start on the full dataset
 curl.exe "http://localhost:8080/api/health"
 curl.exe "http://localhost:8080/api/complete?q=negl"
 curl.exe "http://localhost:8080/api/complete?q=breach%20of%20contr&k=5"
+curl.exe "http://localhost:8080/api/search?q=negligence"
+curl.exe "http://localhost:8080/api/search?q=breach%20of%20contract&n=20"
 ```
 
 (`%20` is a space in a URL; a browser adds it by itself.)
@@ -1049,6 +1077,20 @@ Almost all of a request's time is the HTTP connection, not the trie, so it stays
 the 100 ms target for a suggestion. On the full dataset the trie answers in about 0.001 ms
 (section 9). The server start on the full dataset should take about 0.3 s (0.1 s to load
 the index and 0.18 s for the trie, sections 8 and 9); not yet measured with the server.
+
+Search through the server (sample, 10 requests per query; `/api/search` gives the same
+cases in the same order as `build/search`):
+
+| Query | Cases found | Search in the engine (`ms`) | Whole request seen by `curl` |
+|---|---|---|---|
+| negligence | 13 | 0.1-0.2 ms | about 14 ms on average, at most about 48 ms |
+| breach of contract | 40 | 0.4-0.6 ms | about 14 ms on average, at most about 23 ms |
+| the | 200 | about 1 ms | about 11 ms on average, at most about 24 ms |
+| the of to and in | 200 | about 13 ms | about 22 ms on average, at most about 37 ms |
+
+20 search requests sent at the same time all got status `200`, with the same answer as one
+at a time. On the full dataset the engine's own search times are in section 8 (3-405 ms);
+the server adds the HTTP connection to them.
 
 Full dataset with the web page (measured with `curl`, warm cache):
 

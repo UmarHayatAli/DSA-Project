@@ -19,15 +19,18 @@
 //                       optional &k=N (1-50, default 10) suggestions
 //   GET /api/suggest    ?q=typed text  ->  the same, as words with df (for the web page)
 //   GET /api/stats      numbers about the index (cases, words, years)
-//   GET /api/search     ?q=query &page=1 &size=10 &semantic=1
-//                       -> ranked cases with a text snippet
+//   GET /api/search     ?q=query  ->  the cases with every word, best first
+//                       optional &n=N (1-50, default 10) results per page
+//                       (&size=N is the same), &page=P (1-1000), &semantic=1
+//                       each result has a text snippet with the query words marked
 //   GET /api/case/<docID>  the full text of one case
-// A wrong request (q too long, bad k) gets status 400 and {"error": "..."}.
+// A wrong request (q too long, bad k, n, size or page) gets status 400 and {"error": "..."}.
 // ---------------------------------------------------------------
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -47,6 +50,9 @@ using json = nlohmann::json;
 const size_t MAX_QUERY_LENGTH = 200;
 // Most suggestions one request may ask for with ?k=.
 const long MAX_SUGGESTIONS = 50;
+// Search results: default and most one request may ask for with ?n=.
+const size_t DEFAULT_RESULTS = 10;
+const long MAX_RESULTS = 50;
 
 static void sendJson(httplib::Response& res, const json& body, int status = 200) {
     res.status = status;
@@ -56,20 +62,30 @@ static void sendJson(httplib::Response& res, const json& body, int status = 200)
                     "application/json; charset=utf-8");
 }
 
+// Decision date YYYYMMDD -> "YYYY-MM-DD" (missing parts stay 00, as in search_main).
+static std::string formatDate(uint32_t date) {
+    if (date == 0) return "";
+    char text[16];
+    std::snprintf(text, sizeof(text), "%04u-%02u-%02u", date / 10000, date / 100 % 100, date % 100);
+    return text;
+}
+
 static void sendError(httplib::Response& res, int status, const std::string& message) {
     sendJson(res, {{"error", message}}, status);
 }
 
-// Reads ?k= as a whole number from 1 to MAX_SUGGESTIONS (default TRIE_TOP_K).
-// Returns false if it is given but not such a number.
-static bool readK(const httplib::Request& req, size_t& k) {
-    k = TRIE_TOP_K;
-    if (!req.has_param("k")) return true;
-    const std::string text = req.get_param_value("k");
+// Reads the parameter `name` (e.g. ?k=5) as a whole number from 1 to `max`;
+// `count` = `defaultValue` if it is not given. Returns false if it is given
+// but not such a number.
+static bool readCount(const httplib::Request& req, const char* name, size_t defaultValue,
+                      long max, size_t& count) {
+    count = defaultValue;
+    if (!req.has_param(name)) return true;
+    const std::string text = req.get_param_value(name);
     char* end = nullptr;
     long value = std::strtol(text.c_str(), &end, 10);
-    if (text.empty() || *end != '\0' || value < 1 || value > MAX_SUGGESTIONS) return false;
-    k = static_cast<size_t>(value);
+    if (text.empty() || *end != '\0' || value < 1 || value > max) return false;
+    count = static_cast<size_t>(value);
     return true;
 }
 
@@ -77,13 +93,6 @@ static bool readK(const httplib::Request& req, size_t& k) {
 // ---------------------------------------------------------------
 // Helpers for search results and full cases
 // ---------------------------------------------------------------
-
-static std::string formatDate(uint32_t date) {
-    if (date == 0) return "";
-    char text[16];
-    std::snprintf(text, sizeof(text), "%04u-%02u-%02u", date / 10000, date / 100 % 100, date % 100);
-    return text;
-}
 
 static std::string getString(const json& obj, const char* key) {
     if (obj.is_object() && obj.contains(key) && obj[key].is_string()) return obj[key].get<std::string>();
@@ -186,13 +195,6 @@ static std::string makeSnippet(const std::string& text, const std::vector<std::s
     return clean;
 }
 
-// Reads a whole-number parameter, kept between lo and hi (default if missing or bad).
-static int intParam(const httplib::Request& req, const char* name, int fallback, int lo, int hi) {
-    if (!req.has_param(name)) return fallback;
-    int v = std::atoi(req.get_param_value(name).c_str());
-    if (v == 0) return fallback;
-    return std::max(lo, std::min(hi, v));
-}
 
 int main(int argc, char* argv[]) {
     if (argc < 2 || argc > 5) {
@@ -247,7 +249,7 @@ int main(int argc, char* argv[]) {
             return;
         }
         size_t k = 0;
-        if (!readK(req, k)) {
+        if (!readCount(req, "k", TRIE_TOP_K, MAX_SUGGESTIONS, k)) {
             sendError(res, 400, "k must be a whole number from 1 to " + std::to_string(MAX_SUGGESTIONS));
             return;
         }
@@ -306,20 +308,37 @@ int main(int argc, char* argv[]) {
                        {"suggestions", suggestions}});
     });
 
-    //   GET /api/search?q=breach of contract&page=1&size=10&semantic=1
+    // Search: the cases that contain every word of the query, best first.
+    //   GET /api/search?q=breach of contract&n=10&page=1&semantic=1
+    //   -> {"query":..., "words":[...], "unknownWords":[...], "totalMatches":3351, "ms":46.3,
+    //       "page":1, "size":10, "semantic":false, "added":[...],
+    //       "results":[{"rank":1,"docID":48692,"title":...,"citation":...,
+    //                   "date":"2008-03-13","court":"Supreme","score":40.91,"snippet":"..."}, ...]}
+    // ("unknown" and "total" repeat unknownWords and totalMatches for the web page.)
+    // search() is not const: it reads the barrel files through the engine's
+    // own state, so only one search runs at a time (searchLock).
     server.Get("/api/search", [&](const httplib::Request& req, httplib::Response& res) {
-        const std::string q = req.get_param_value("q");
-        if (q.size() > MAX_QUERY_LENGTH) {
+        const std::string query = req.get_param_value("q");   // "" if q is missing
+        if (query.size() > MAX_QUERY_LENGTH) {
             sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
             return;
         }
-        const int page = intParam(req, "page", 1, 1, 1000);
-        const int size = intParam(req, "size", 10, 1, 50);
+        size_t n = 0, page = 0;
+        const char* sizeName = req.has_param("n") ? "n" : "size";
+        if (!readCount(req, sizeName, DEFAULT_RESULTS, MAX_RESULTS, n)) {
+            sendError(res, 400, std::string(sizeName) + " must be a whole number from 1 to " +
+                                    std::to_string(MAX_RESULTS));
+            return;
+        }
+        if (!readCount(req, "page", 1, 1000, page)) {
+            sendError(res, 400, "page must be a whole number from 1 to 1000");
+            return;
+        }
         const bool semantic = req.get_param_value("semantic") == "1";
         SearchResults r;
         {
-            std::lock_guard<std::mutex> lock(searchLock);
-            r = engine.search(q, static_cast<size_t>(page) * size, semantic);
+            std::lock_guard<std::mutex> guard(searchLock);
+            r = engine.search(query, page * n, semantic);
         }
         std::vector<std::string> markWords = r.words;      // words to highlight in snippets
         json added = json::array();
@@ -328,19 +347,32 @@ int main(int argc, char* argv[]) {
             added.push_back({{"word", a.word}, {"forWord", a.forWord}, {"similarity", a.similarity}});
         }
         json results = json::array();
-        for (size_t i = static_cast<size_t>(page - 1) * size; i < r.top.size(); i++) {
-            const DocInfo& d = engine.docs().get(r.top[i].docID);
+        for (size_t i = (page - 1) * n; i < r.top.size(); i++) {
+            const SearchHit& hit = r.top[i];
+            const DocInfo& d = engine.docs().get(hit.docID);   // only read, safe without the lock
             json c;
             std::string snippet =
                 haveCases && readCase(casesPath, d, c) ? makeSnippet(caseText(c), markWords) : "";
-            results.push_back({{"docID", r.top[i].docID}, {"title", d.title},
-                               {"citation", d.citation}, {"date", formatDate(d.date)},
-                               {"court", courtName(d.court)}, {"score", r.top[i].score},
+            results.push_back({{"rank", i + 1},
+                               {"docID", hit.docID},
+                               {"title", d.title},
+                               {"citation", d.citation},
+                               {"date", formatDate(d.date)},
+                               {"court", courtName(d.court)},
+                               {"score", std::round(hit.score * 100) / 100},   // 2 decimals
                                {"snippet", snippet}});
         }
-        sendJson(res, {{"query", q}, {"words", r.words}, {"unknown", r.unknownWords},
-                       {"total", r.totalMatches}, {"page", page}, {"size", size},
-                       {"ms", r.milliseconds}, {"semantic", r.semantic}, {"added", added},
+        sendJson(res, {{"query", query},
+                       {"words", r.words},
+                       {"unknownWords", r.unknownWords},
+                       {"unknown", r.unknownWords},
+                       {"totalMatches", r.totalMatches},
+                       {"total", r.totalMatches},
+                       {"ms", r.milliseconds},
+                       {"page", page},
+                       {"size", n},
+                       {"semantic", r.semantic},
+                       {"added", added},
                        {"results", results}});
     });
 
