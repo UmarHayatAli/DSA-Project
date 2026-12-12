@@ -36,6 +36,7 @@ include_directories(include third_party)
 # More .cpp files are added to this list as we write them.
 add_executable(build_index
     src/build_index.cpp
+    src/indexer.cpp
     src/docindex.cpp
     src/tokenizer.cpp
     src/lexicon.cpp
@@ -157,6 +158,14 @@ add_executable(test_semantic
     tests/test_semantic.cpp
     src/semantic.cpp
 )
+add_executable(test_indexer
+    tests/test_indexer.cpp
+    src/indexer.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/forward_index.cpp
+)
 
 # On Windows (MinGW), link the C++ runtime into the .exe so it runs
 # without needing extra DLL files next to it.
@@ -174,6 +183,7 @@ if(MINGW)
     target_link_options(test_search PRIVATE -static)
     target_link_options(test_trie PRIVATE -static)
     target_link_options(test_semantic PRIVATE -static)
+    target_link_options(test_indexer PRIVATE -static)
 endif()
 
 # Lets us run all tests with the command:  ctest --test-dir build
@@ -186,3 +196,4 @@ add_test(NAME barrels COMMAND test_barrels)
 add_test(NAME search COMMAND test_search)
 add_test(NAME trie COMMAND test_trie)
 add_test(NAME semantic COMMAND test_semantic)
+add_test(NAME indexer COMMAND test_indexer)

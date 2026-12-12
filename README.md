@@ -61,7 +61,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
-| 1 | **Adding documents** | Add new cases (a JSON file, plain text, or a form in the web page) without rebuilding everything: index them into a new small barrel plus lexicon and document-index entries, so they can be searched at once | Indexed in under 1 minute, search keeps working | not taken yet |
+| 1 | **Adding documents** | Add new cases (a JSON file, plain text, or a form in the web page) without rebuilding everything: index them into a new small barrel plus lexicon and document-index entries, so they can be searched at once | Indexed in under 1 minute, search keeps working | Tahreem Zafar (started: `indexer.h`, the per-case steps shared with `build_index`) |
 | 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | not taken yet |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |

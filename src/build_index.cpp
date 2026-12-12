@@ -30,6 +30,7 @@
 #include "barrels.h"
 #include "docindex.h"
 #include "forward_index.h"
+#include "indexer.h"
 #include "inverted_index.h"
 #include "json.hpp"
 #include "lexicon.h"
@@ -37,37 +38,6 @@
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
-
-// ---------------------------------------------------------------
-// Tokenize the three indexed fields of one case, in this order:
-//   name (full case name), head matter (headnotes/summary), every opinion text.
-// Positions continue across the fields (tokenizer rule 8).
-// Returns how many of the tokens come from the name (the case title);
-// the forward index marks those hits as title hits.
-// ---------------------------------------------------------------
-static size_t tokenizeCase(const json& c, std::vector<Token>& tokens) {
-    tokens.clear();
-    uint32_t position = 0;
-
-    if (c.contains("name") && c["name"].is_string()) {
-        tokenize(c["name"].get_ref<const std::string&>(), position, tokens);
-    }
-    size_t titleTokens = tokens.size();
-    if (!c.contains("casebody") || !c["casebody"].is_object()) return titleTokens;
-    const json& body = c["casebody"];
-
-    if (body.contains("head_matter") && body["head_matter"].is_string()) {
-        tokenize(body["head_matter"].get_ref<const std::string&>(), position, tokens);
-    }
-    if (body.contains("opinions") && body["opinions"].is_array()) {
-        for (const json& opinion : body["opinions"]) {
-            if (opinion.contains("text") && opinion["text"].is_string()) {
-                tokenize(opinion["text"].get_ref<const std::string&>(), position, tokens);
-            }
-        }
-    }
-    return titleTokens;
-}
 
 // ---------------------------------------------------------------
 // Check the saved document index:
@@ -624,19 +594,14 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        // Task 3: add the case to the document index; this gives its docID.
-        uint32_t docID = docIndex.add(c, lineStart, static_cast<uint32_t>(line.size()));
-
-        // Tasks 4 + 5: clean the text into words and record every word in the lexicon.
-        size_t titleTokens = tokenizeCase(c, tokens);
-        wordIDs.resize(tokens.size());
-        for (size_t i = 0; i < tokens.size(); i++) {
-            wordIDs[i] = lexicon.addOccurrence(tokens[i].word, docID);
-        }
+        // Tasks 3-6 (indexer.h): document index (gives the docID), tokenizer,
+        // lexicon, and the case's forward record. Adding cases later
+        // (add_cases) uses the same function.
+        indexCase(c, lineStart, static_cast<uint32_t>(line.size()), docIndex, lexicon, tokens,
+                  wordIDs, forwardDoc);
         totalTokens += tokens.size();
 
-        // Task 6: group the case's words by wordID and append it to the forward index.
-        buildForwardDoc(docID, tokens, wordIDs, titleTokens, forwardDoc);
+        // Task 6: append the case to the forward index.
         if (!forward.add(forwardDoc)) {
             std::cerr << "Error: could not write " << fwdBin << "\n";
             return 1;
