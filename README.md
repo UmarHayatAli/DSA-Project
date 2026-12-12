@@ -63,7 +63,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
-| 1 | **Adding documents** | ✅ Engine done (section 12): `build/add_cases` adds `.jsonl`, `.json` or `.txt` cases through an added barrel, 200 cases in 0.44 s on the sample. Left for the server: an `/api/add` endpoint or a form (call `SearchEngine::addCases` with the search lock held), and reading added cases' text from `added.jsonl` in `/api/case` and snippets | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
+| 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. Left (web page, optional): a form that sends a case to `/api/add` | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
 | 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | not taken yet |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
@@ -1017,7 +1017,8 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
 | `GET /api/suggest?q=TEXT` | up to 10 ways to finish the last word of `TEXT` (section 9), most frequent first, each with its df (`{"word":"negligence","df":6635}`); `prefix` = the last word, lowercase |
 | `GET /api/suggest?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
 | `GET /api/stats` | cases, words, first and last year, whether word vectors are loaded |
-| `GET /api/case/ID` | the full case: title, citation, date, court, PageRank, head matter and every opinion |
+| `GET /api/case/ID` | the full case: title, citation, date, court, PageRank, head matter and every opinion (added cases too, from `added.jsonl`) |
+| `POST /api/add` | add cases (section 12): body = one case or an array of cases (`Content-Type: application/json`) or one plain-text case (`text/plain`); answer `{"added":1,"firstDocID":200,"newWords":3,"skipped":[],"cases":201,"ms":25.7}`. Only from this computer, or with `ADD_TOKEN` (see below) |
 | `GET /api/search?q=QUERY` | the 10 best cases that contain every word of `QUERY` (section 8): rank, docID, title, citation, date, court, score; plus the cleaned `words`, the `unknownWords` (in no case, so no match), `totalMatches` and the search time `ms`; each result also has a `snippet` of the case text with the query words in `<mark>` |
 | `GET /api/search?q=QUERY&n=N` | the `N` best cases, `N` from 1 to 50 (`size=N` is the same) |
 | `GET /api/search?...&page=P` | page `P` of the results (`rank` continues: page 2 with `n=10` starts at rank 11) |
@@ -1060,10 +1061,14 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
   | bytes in `q` that are not valid UTF-8 | `200`; they are written as `�` in the JSON instead of failing |
   | very long URL (over about 8 KB) | `414`, refused by cpp-httplib |
   | unknown path | `404` |
+  | `/api/add`: body not valid JSON, empty text, or an empty array | `400` |
+  | `/api/add`: another `Content-Type` | `415` |
+  | `/api/add`: from another computer without `ADD_TOKEN`, or a wrong `X-Add-Token` | `403` |
+  | `/api/add`: body over 20 MB | `413`, refused by cpp-httplib (bigger files: `build/add_cases`) |
 
 - Every request is printed on one line: status, path and `q`.
 - **Snippets:** for each case on the asked page, `/api/search` reads the case's line from
-  `cases.jsonl` (the document index knows its byte offset) and cuts about 32 words where the
+  `cases.jsonl`, or from `added.jsonl` for an added case (the document index knows its byte offset) and cuts about 32 words where the
   most different query words are close together. Everything except `<mark>` is HTML-escaped.
 - `/api/case/ID` reads the same line and returns the head matter and opinions. A case is only
   shown if its CAP id matches the document index, so a wrong `cases.jsonl` cannot show the
@@ -1365,10 +1370,47 @@ The course limit is 1 minute. Not yet measured on the full dataset: there, savin
 lexicon (221,742 words) and document index (54,359 cases) is added to every run, and opening
 the index takes about 0.5 s (sections 8, 9 and 11).
 
-**Not done yet (server):** the web server has no `/api/add` endpoint or form yet; it would
-call `SearchEngine::addCases` while holding its search lock. `/api/case` and the snippets
-read case text only from `cases.jsonl`, so an added case is found and ranked, but its full
-text is not shown yet (status 503 instead).
+### Adding through the web server
+
+`build/server` adds cases too, while it keeps answering searches:
+
+```
+curl.exe -X POST -H "Content-Type: text/plain" --data-binary "@zebra.txt" http://localhost:8080/api/add
+curl.exe -X POST -H "Content-Type: application/json" --data-binary "@new_case.json" http://localhost:8080/api/add
+
+{"added":1,"cases":201,"firstDocID":200,"ms":25.7,"newWords":3,"skipped":[]}
+```
+
+- `POST /api/add` takes one case or an array of cases as JSON, or one plain-text case (same
+  format as `.txt` for `add_cases`), and calls `SearchEngine::addCases`. Skipped cases are
+  listed in `skipped` with the reason, like in `add_cases`.
+- **A read/write lock** (`std::shared_mutex`): adding replaces the lexicon, the document index
+  and the trie, which every other request reads. Every request holds the lock **shared**, so
+  searches and suggestions still run at the same time; `/api/add` holds it **alone**, so it
+  waits for the running requests and the next ones wait the few ms until the cases are added.
+  (`search()` still also takes its own lock, because it reads the barrels through one file.)
+- **Who may add:** a public server must not let anyone write to its index. Without the
+  `ADD_TOKEN` environment variable, only requests from this computer (`localhost`) may add.
+  With `ADD_TOKEN` set (e.g. on Render), a request must send the same value in the header
+  `X-Add-Token`; otherwise it gets `403`.
+- **Added cases are shown like built ones:** `/api/case/ID` and the snippets read an added
+  case from `<index>/added.jsonl` (the document index points there), and the case must have
+  the same CAP id and title as in the index. This works even when the server has no
+  `cases.jsonl`. `/api/stats` includes the added cases and their years.
+
+Measured on the sample (with `curl` on the same laptop):
+
+| | |
+|---|---|
+| `POST /api/add`, one case | about 25-45 ms (in `ms` of the answer; changes between runs) |
+| 30 searches (`the of and`, 50 results) and 5 additions sent at the same time | all `200`; the 5 cases found right after |
+| server started again | the added cases are still there (they are in the index files) |
+
+Code: `/api/add` and `readCase` in `src/server_main.cpp`. Done by Tahreem Zafar.
+
+**Not done yet (web page):** a form that sends a case to `/api/add`. Note for deployment: on
+Render's free plan the disk is reset when the server restarts, so cases added there are lost
+unless the index is on a persistent disk.
 
 ## Whole build on the full dataset (measured)
 
