@@ -22,7 +22,10 @@
 //                       optional &n=N (1-50, default 10) results per page
 //                       (&size=N is the same), &page=P (1-1000), &semantic=1
 //                       each result has a text snippet with the query words marked
-//   GET /api/case/<docID>  the full text of one case
+//   GET /api/case/<docID>  the full text of one case (built or added)
+//   POST /api/add       add cases (JSON or plain text); they can be searched at once.
+//                       Only from localhost, or with the ADD_TOKEN environment
+//                       variable set: with the header X-Add-Token: <token>.
 // A wrong request (q too long, bad k, n, size or page) gets status 400 and {"error": "..."}.
 // ---------------------------------------------------------------
 
@@ -35,12 +38,14 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <shared_mutex>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "httplib.h"
 #include "json.hpp"
+#include "indexer.h"   // caseFromText (plain-text cases for /api/add)
 #include "search.h"
 
 using json = nlohmann::json;
@@ -52,6 +57,8 @@ const long MAX_SUGGESTIONS = 50;
 // Search results: default and most one request may ask for with ?n=.
 const size_t DEFAULT_RESULTS = 10;
 const long MAX_RESULTS = 50;
+// Biggest body /api/add accepts (one request; larger files: build/add_cases).
+const size_t MAX_ADD_BYTES = 20u << 20;   // 20 MB
 
 static void sendJson(httplib::Response& res, const json& body, int status = 200) {
     res.status = status;
@@ -235,7 +242,13 @@ int main(int argc, char* argv[]) {
 
     httplib::Server server;
 
+    // Adding cases (/api/add) replaces the lexicon, the document index and the
+    // trie, which every other request reads. So every request holds indexLock:
+    // shared (many at once) to read, alone (unique) to add.
+    std::shared_mutex indexLock;
+
     server.Get("/api/health", [&](const httplib::Request&, httplib::Response& res) {
+        std::shared_lock<std::shared_mutex> reading(indexLock);
         sendJson(res, {{"status", "ok"},
                        {"cases", engine.docs().size()},
                        {"words", engine.lexicon().size()},
@@ -270,6 +283,7 @@ int main(int argc, char* argv[]) {
     std::mutex searchLock;
 
     server.Get("/api/stats", [&](const httplib::Request&, httplib::Response& res) {
+        std::shared_lock<std::shared_mutex> reading(indexLock);
         sendJson(res, {{"cases", engine.docs().size()}, {"words", engine.lexicon().size()},
                        {"firstYear", firstYear}, {"lastYear", lastYear},
                        {"semantic", engine.hasVectors()}});
@@ -294,6 +308,7 @@ int main(int argc, char* argv[]) {
             return;
         }
         // The trie gives each word with its df, so no second lexicon lookup is needed.
+        std::shared_lock<std::shared_mutex> reading(indexLock);
         auto t0 = std::chrono::steady_clock::now();
         size_t lastStart = 0;
         std::vector<Suggestion> found = engine.suggestLastWord(typed, k, lastStart);
@@ -335,6 +350,7 @@ int main(int argc, char* argv[]) {
             return;
         }
         const bool semantic = req.get_param_value("semantic") == "1";
+        std::shared_lock<std::shared_mutex> reading(indexLock);   // until the answer is built
         SearchResults r;
         {
             std::lock_guard<std::mutex> guard(searchLock);
@@ -378,6 +394,7 @@ int main(int argc, char* argv[]) {
     //   GET /api/case/6953
     server.Get(R"(/api/case/(\d+))", [&](const httplib::Request& req, httplib::Response& res) {
         unsigned long id = std::strtoul(req.matches[1].str().c_str(), nullptr, 10);
+        std::shared_lock<std::shared_mutex> reading(indexLock);
         if (id >= engine.docs().size()) {
             sendError(res, 404, "no case with this docID");
             return;
@@ -402,6 +419,74 @@ int main(int argc, char* argv[]) {
                        {"court", courtName(d.court)}, {"pagerank", d.pagerank},
                        {"wordCount", d.wordCount}, {"headMatter", getString(body, "head_matter")},
                        {"opinions", opinions}});
+    });
+
+    // Add new cases to the index; they can be searched at once.
+    //   POST /api/add   Content-Type: application/json  -> one case object or an array of cases
+    //                   Content-Type: text/plain        -> one plain-text case (caseFromText)
+    //   -> {"added":1,"firstDocID":54359,"newWords":3,"skipped":[...],"cases":54360,"ms":420.5}
+    // Who may add: with the ADD_TOKEN environment variable set, a request must
+    // send it in the X-Add-Token header; without it, only this computer
+    // (localhost) may add. A public server must not let anyone write to it.
+    const char* tokenText = std::getenv("ADD_TOKEN");
+    const std::string addToken = tokenText ? tokenText : "";
+    server.set_payload_max_length(MAX_ADD_BYTES);
+    server.Post("/api/add", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!addToken.empty() ? req.get_header_value("X-Add-Token") != addToken
+                              : (req.remote_addr != "127.0.0.1" && req.remote_addr != "::1")) {
+            sendError(res, 403, addToken.empty()
+                                    ? "adding cases is only allowed from this computer (or set ADD_TOKEN)"
+                                    : "wrong or missing X-Add-Token header");
+            return;
+        }
+        const std::string type = req.get_header_value("Content-Type");
+        std::vector<json> cases;
+        if (type.find("application/json") == 0) {
+            json body = json::parse(req.body, nullptr, false);
+            if (body.is_discarded()) {
+                sendError(res, 400, "the body is not valid JSON");
+                return;
+            }
+            if (body.is_array()) {
+                for (json& c : body) cases.push_back(std::move(c));
+            } else {
+                cases.push_back(std::move(body));
+            }
+        } else if (type.find("text/plain") == 0) {
+            json c = caseFromText(req.body);
+            if (c.empty()) {
+                sendError(res, 400, "the text is empty");
+                return;
+            }
+            cases.push_back(std::move(c));
+        } else {
+            sendError(res, 415, "send Content-Type application/json or text/plain");
+            return;
+        }
+        if (cases.empty()) {
+            sendError(res, 400, "no cases in the body");
+            return;
+        }
+
+        AddResult r;
+        std::string error;
+        std::unique_lock<std::shared_mutex> writing(indexLock);   // no other request meanwhile
+        if (!engine.addCases(cases, r, error)) {
+            sendError(res, 500, error + " (nothing was added)");
+            return;
+        }
+        for (uint32_t d = r.firstDocID; d < engine.docs().size(); d++) {   // years for /api/stats
+            uint32_t y = engine.docs().get(d).date / 10000;
+            if (y == 0) continue;
+            if (firstYear == 0 || y < firstYear) firstYear = y;
+            lastYear = std::max(lastYear, y);
+        }
+        sendJson(res, {{"added", r.added},
+                       {"firstDocID", r.firstDocID},
+                       {"newWords", r.newWords},
+                       {"skipped", r.skipped},
+                       {"cases", engine.docs().size()},
+                       {"ms", r.milliseconds}});
     });
 
     // The web page itself (index.html, assets/) at "/".
