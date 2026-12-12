@@ -96,6 +96,11 @@ add_executable(test_search
     src/forward_index.cpp
     src/barrels.cpp
 )
+add_executable(test_trie
+    tests/test_trie.cpp
+    src/trie.cpp
+    src/lexicon.cpp
+)
 
 # On Windows (MinGW), link the C++ runtime into the .exe so it runs
 # without needing extra DLL files next to it.
@@ -108,6 +113,7 @@ if(MINGW)
     target_link_options(test_inverted_index PRIVATE -static)
     target_link_options(test_barrels PRIVATE -static)
     target_link_options(test_search PRIVATE -static)
+    target_link_options(test_trie PRIVATE -static)
 endif()
 
 # Lets us run all tests with the command:  ctest --test-dir build
@@ -118,3 +124,4 @@ add_test(NAME forward_index COMMAND test_forward_index)
 add_test(NAME inverted_index COMMAND test_inverted_index)
 add_test(NAME barrels COMMAND test_barrels)
 add_test(NAME search COMMAND test_search)
+add_test(NAME trie COMMAND test_trie)
