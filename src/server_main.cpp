@@ -19,6 +19,8 @@
 // ---------------------------------------------------------------
 
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
@@ -41,6 +43,14 @@ static void sendJson(httplib::Response& res, const json& body, int status = 200)
     // any bytes in a URL) is written with U+FFFD instead of throwing.
     res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace),
                     "application/json; charset=utf-8");
+}
+
+// Decision date YYYYMMDD -> "YYYY-MM-DD" (missing parts stay 00, as in search_main).
+static std::string formatDate(uint32_t date) {
+    if (date == 0) return "";
+    char text[16];
+    std::snprintf(text, sizeof(text), "%04u-%02u-%02u", date / 10000, date / 100 % 100, date % 100);
+    return text;
 }
 
 static void sendError(httplib::Response& res, int status, const std::string& message) {
@@ -124,7 +134,8 @@ int main(int argc, char* argv[]) {
     // Search: the cases that contain every word of the query, best first.
     //   GET /api/search?q=breach of contract
     //   -> {"query":..., "words":[...], "unknownWords":[...], "totalMatches":3351,
-    //       "ms":46.3, "results":[{"docID":48692,"score":40.91}, ...]}
+    //       "ms":46.3, "results":[{"rank":1,"docID":48692,"title":...,"citation":...,
+    //                              "date":"2008-03-13","court":"Supreme","score":40.91}, ...]}
     // search() is not const: it reads the barrel files through the engine's
     // own state, so only one search runs at a time (searchLock).
     std::mutex searchLock;
@@ -136,8 +147,16 @@ int main(int argc, char* argv[]) {
             r = engine.search(query);
         }
         json results = json::array();
-        for (const SearchHit& hit : r.top) {
-            results.push_back({{"docID", hit.docID}, {"score", hit.score}});
+        for (size_t i = 0; i < r.top.size(); i++) {
+            const SearchHit& hit = r.top[i];
+            const DocInfo& d = engine.docs().get(hit.docID);   // only read, safe without the lock
+            results.push_back({{"rank", i + 1},
+                               {"docID", hit.docID},
+                               {"title", d.title},
+                               {"citation", d.citation},
+                               {"date", formatDate(d.date)},
+                               {"court", courtName(d.court)},
+                               {"score", std::round(hit.score * 100) / 100}});   // 2 decimals
         }
         sendJson(res, {{"query", query},
                        {"words", r.words},
