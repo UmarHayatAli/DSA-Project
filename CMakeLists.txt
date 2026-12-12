@@ -158,6 +158,14 @@ add_executable(test_semantic
     tests/test_semantic.cpp
     src/semantic.cpp
 )
+add_executable(test_added
+    tests/test_added.cpp
+    src/added.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+)
 add_executable(test_indexer
     tests/test_indexer.cpp
     src/indexer.cpp
@@ -184,6 +192,7 @@ if(MINGW)
     target_link_options(test_trie PRIVATE -static)
     target_link_options(test_semantic PRIVATE -static)
     target_link_options(test_indexer PRIVATE -static)
+    target_link_options(test_added PRIVATE -static)
 endif()
 
 # Lets us run all tests with the command:  ctest --test-dir build
@@ -197,3 +206,4 @@ add_test(NAME search COMMAND test_search)
 add_test(NAME trie COMMAND test_trie)
 add_test(NAME semantic COMMAND test_semantic)
 add_test(NAME indexer COMMAND test_indexer)
+add_test(NAME added COMMAND test_added)
