@@ -34,10 +34,12 @@ This README has three parts:
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
 | Web server + web UI | `build/server` loads the index once, serves the web page (`web/`) and answers `/api/search`, `/api/suggest`, `/api/case`, `/api/stats` as JSON: search, autocomplete, similar words and reading cases in the browser |
 | Semantic search | GloVe word vectors and our own cosine similarity: a query also finds similar words (`build/search --semantic`, `build/similar`) |
+| Adding documents | New cases (`.jsonl`, `.json` or plain `.txt`) are added to a finished index without rebuilding it and can be searched at once (`build/add_cases`) |
 
 **Part 1 (lexicon, forward index, inverted index), the barrels, search, autocomplete,
 semantic search and the web UI are complete** and tested on the full dataset: 8 test programs pass and all 5
-index checks print `CHECK OK`.
+index checks print `CHECK OK`. **Adding documents** is complete and tested on the sample
+(3 more test programs, 11 in all); see section 12.
 
 Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
@@ -61,7 +63,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
-| 1 | **Adding documents** | Add new cases (a JSON file, plain text, or a form in the web page) without rebuilding everything: index them into a new small barrel plus lexicon and document-index entries, so they can be searched at once | Indexed in under 1 minute, search keeps working | Tahreem Zafar (started: `indexer.h`, the per-case steps shared with `build_index`) |
+| 1 | **Adding documents** | ✅ Engine done (section 12): `build/add_cases` adds `.jsonl`, `.json` or `.txt` cases through an added barrel, 200 cases in 0.44 s on the sample. Left for the server: an `/api/add` endpoint or a form (call `SearchEngine::addCases` with the search lock held), and reading added cases' text from `added.jsonl` in `/api/case` and snippets | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
 | 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | not taken yet |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
@@ -149,7 +151,7 @@ cmake --build build               (again after every code change or git pull)
 ctest --test-dir build
 ```
 
-Expected: no errors, and `100% tests passed out of 8`.
+Expected: no errors, and `100% tests passed out of 11`.
 
 ### Step 5: Build the indexes on the 200-case sample (under 1 second)
 
@@ -214,6 +216,25 @@ curl.exe "http://localhost:8080/api/search?q=negligence"
 Expected: `"totalMatches":13` and 10 results, the first one `"title":"Palmer v. Ashley"`.
 You can also open these addresses in the browser.
 
+Then add a case to the finished index (stop the server first, `Ctrl+C`). Save this as
+`zebra.txt`:
+
+```
+Zebra Holdings v. Okapi Transport
+Date: 2025-11-03
+Court: Arkansas Court of Appeals
+The zebra was carried by the okapi company in breach of contract. Affirmed.
+```
+
+```
+build/add_cases index_sample zebra.txt
+build/search index_sample zebra
+```
+
+Expected: `added 1 cases (docIDs 200 ... 200), 3 new words` and a time far under 1 minute;
+then the search finds `Zebra Holdings v. Okapi Transport`. Building the sample index again
+(`build/build_index sample/sample.jsonl index_sample`) removes added cases again.
+
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
 
@@ -273,8 +294,8 @@ If the download is interrupted, run the command again: it continues where it sto
 building an index again (Step 5 or 7), run the script again for that folder; it does not
 download again.
 
-**✅ You are now at the current level.** The next step is adding documents, the web UI and
-deployment (see Part 1).
+**✅ You are now at the current level.** The next step is deployment and the server part of
+adding documents (see Part 1). To try adding cases, see the end of Step 5.
 
 ### Everyday workflow
 
@@ -308,6 +329,7 @@ Git rules:
 | `cannot listen on port 8080` | Another program (or an old `server`) uses the port. Stop it, or give another port: `build/server index_sample 8090`. |
 | `semantic search is off: no vectors.bin` | Run `python scripts/download_glove.py index` (Step 8). |
 | `vectors.bin: made for another lexicon` | The index was built again: run `python scripts/download_glove.py index` again (no new download). |
+| `added.bin was made for another index` or `... is in the lexicon but in no barrel` | An index folder with added cases is mixed with files of another build. Build the index again (Step 5 / 7), then add the cases again from `added.jsonl`. |
 
 ### Project structure
 
@@ -332,17 +354,21 @@ DSA-Project/
     search.h                search and ranking (and autocomplete of a query)
     trie.h                  trie of all words, for autocomplete
     semantic.h              word vectors and cosine similarity, for semantic search
+    indexer.h               the steps that index one case (build_index and add_cases)
+    added.h                 added barrel: word lists of cases added after build_index
   src/
     build_index.cpp         main program: builds and checks all index files
     search_main.cpp         search program: search the index from the terminal
     autocomplete_main.cpp   autocomplete program: finish typed words from the terminal
     server_main.cpp         web server: serves web/ and answers /api/... requests with JSON
     similar_main.cpp        similar-words program: the words most similar to a word
+    add_cases_main.cpp      add-cases program: adds new cases to a finished index
     docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
-    barrels.cpp, search.cpp, trie.cpp, semantic.cpp
+    barrels.cpp, search.cpp, trie.cpp, semantic.cpp, indexer.cpp, added.cpp
   tests/
     test_tokenizer.cpp, test_lexicon.cpp, test_forward_index.cpp, test_inverted_index.cpp,
-    test_barrels.cpp, test_search.cpp, test_trie.cpp, test_semantic.cpp
+    test_barrels.cpp, test_search.cpp, test_trie.cpp, test_semantic.cpp,
+    test_indexer.cpp, test_added.cpp, test_add_cases.cpp
   third_party/
     json.hpp                nlohmann/json 3.11.3 (MIT licence)
     httplib.h               cpp-httplib 0.70.0, web server (MIT licence, httplib_LICENSE.txt)
@@ -382,7 +408,8 @@ At the end it checks its own output and prints one `CHECK OK` line per part.
 A second program, `search`, loads these files and answers queries (section 8). A third,
 `autocomplete`, finishes the word being typed (section 9). A fourth, `server`, answers the
 same questions over HTTP and serves the web UI (section 10). Semantic search (section 11) adds the
-GloVe word vectors, which a Python script downloads into `vectors.bin`.
+GloVe word vectors, which a Python script downloads into `vectors.bin`. A fifth program,
+`add_cases`, adds new cases to a finished index without rebuilding it (section 12).
 
 ## 1. Dataset download
 
@@ -1234,6 +1261,114 @@ but different word can be as similar as a synonym: `murder` adds `slaying` and `
 also `rape` (0.811, see the table). The lower weight keeps the cases with the typed word at the top,
 but such cases are found too. That is why semantic search is an option (`--semantic`), not
 the default.
+
+## 12. Adding documents
+
+**What it is:** new cases are added to a **finished** index without running `build_index`
+again, and can be searched at once. Example on the sample:
+
+```
+build/add_cases index_sample zebra.txt
+
+index: 200 cases (0 of them added earlier), 17516 words, opened in 17 ms
+added 1 cases (docIDs 200 ... 200), 3 new words
+index now: 201 cases, 17519 words
+time: 25.8 ms to add, 43.3 ms with opening the index  (under 1 minute)
+```
+
+Input files, by their ending:
+
+| File | Cases |
+|---|---|
+| `.jsonl` | one case per line, in the format of `cases.jsonl` (a broken line is skipped and reported) |
+| `.json` | one case (a JSON object) or a list of cases (a JSON array) |
+| `.txt` | one case as plain text: first line = title, then optional `Date: YYYY-MM-DD` and `Court: ...` lines, then the text |
+
+**How it is done:** the idea of the barrels (section 7) is used: a new case only changes the
+lists of its own words, so only those are written, into one more small barrel.
+
+```
+new cases
+  -> indexer        : the same steps as build_index (indexer.h): document index (next docIDs),
+                      tokenizer, lexicon (known words: df/cf up; new words: next wordIDs)
+  -> added barrel   : the new cases' word lists, in added.bin
+  -> added.jsonl    : the cases' JSON lines (the document index points here, like into cases.jsonl)
+
+search "breach contract":
+  list of "contract" = its list in barrel_NNN.bin  +  its list in added.bin
+                       (docIDs 0 ... 54358)            (docIDs 54359 ...)
+```
+
+- **The same indexing as `build_index`.** The per-case steps were moved out of
+  `build_index.cpp` into `indexer.h` / `indexer.cpp` (`tokenizeCase`, `indexCase`), and
+  `build_index` and adding both use them, so a case is cleaned and numbered the same way.
+  The lexicon and the document index can simply grow after loading: a known word keeps its
+  wordID, a new word gets the next one, a new case gets the next docID.
+- **The big barrels are never changed.** New docIDs are always bigger than the built ones,
+  so a word's list = its barrel list followed by its added list, still sorted by docID, without
+  sorting (`SearchEngine::readList`). Words that only added cases have (wordID ≥ the words in
+  the barrels) are only in `added.bin`.
+- **The added barrel** (`include/added.h`, `src/added.cpp`) is small (only the added cases),
+  so it is kept in memory as `wordID -> list` (`std::map`, in wordID order) and written again
+  whole each time. Layout: `["ADDB"] [built cases] [built words] [added cases] [lists]`, then
+  every list exactly as in `inverted.bin`. When it is loaded, it must fit the index (built
+  words, built + added cases = cases in the document index), every docID in it must be an
+  added case, and every word after the built ones must have a list; otherwise the index is
+  refused with a message instead of giving wrong results.
+- **Safe saving.** `SearchEngine::addCases` works on copies of the lexicon, document index and
+  added barrel. It writes `lexicon.bin.tmp`, `docindex.bin.tmp` and `added.bin.tmp`, appends
+  the cases to `added.jsonl`, and only then renames the `.tmp` files over the old ones. If
+  writing fails, the engine and its files stay as they were.
+- **After adding**, the trie (autocomplete), the average case length (BM25), the year range
+  and the semantic-search df limit are updated, so a new word can be searched and suggested
+  at once. `vectors.bin` is checked against the **built** words, so semantic search keeps
+  working; added words just have no vector.
+- **Skipped cases** (reported, not added): a CAP `id` that is already in the index (also from
+  an earlier `add_cases` run), a case with no text, a value that is not a JSON object. A
+  plain-text case has no CAP id, so it is never taken for a duplicate.
+- **Building again:** `build_index` removes `added.bin` (it belongs to the old index) and says
+  so if `added.jsonl` exists, so the cases can be added again from it.
+- The forward index and `inverted.bin` are not changed: search only reads the barrels.
+
+Code: `include/indexer.h`, `src/indexer.cpp`, `include/added.h`, `src/added.cpp`,
+`addCases` / `readList` in `src/search.cpp`, `src/add_cases_main.cpp`. Done by Tahreem Zafar.
+
+**Commands:**
+
+```
+build/add_cases index new_cases.jsonl            add the cases of a file (also several files)
+build/add_cases index_sample zebra.txt           a plain-text case
+build/test_indexer       24 unit tests, must end with "24 passed, 0 failed"
+build/test_added         15 unit tests, must end with "15 passed, 0 failed"
+build/test_add_cases     26 unit tests, must end with "26 passed, 0 failed"
+```
+
+`test_indexer` checks the per-case steps (field order, title hits, positions), that a saved
+and loaded lexicon and document index keep growing correctly (known words keep their wordID,
+df counts a new case once, new words get the next wordIDs) and the plain-text format.
+`test_added` checks the added barrel: lists in docID order, saving and loading, more cases
+after loading, and that a broken, cut-off or foreign `added.bin` is refused. `test_add_cases`
+builds an index of 4 cases and adds cases to it: a new word is found and suggested at once,
+a known word finds old and new cases, a query without new words gives the same result as
+before, duplicates and empty cases are skipped, everything is the same after opening the
+index again, a second batch continues the docIDs, semantic search still works, and a missing
+`added.bin` is refused.
+
+**Result** (sample, measured; changes by a few ms between runs):
+
+| What was added | Cases | Time to add | With opening the index |
+|---|---|---|---|
+| `zebra.txt` (plain text) | 1 | 26 ms | 43 ms |
+| all 200 sample cases again, with new CAP ids (4.4 MB) | 200 | 442 ms | 460 ms |
+
+The course limit is 1 minute. Not yet measured on the full dataset: there, saving the bigger
+lexicon (221,742 words) and document index (54,359 cases) is added to every run, and opening
+the index takes about 0.5 s (sections 8, 9 and 11).
+
+**Not done yet (server):** the web server has no `/api/add` endpoint or form yet; it would
+call `SearchEngine::addCases` while holding its search lock. `/api/case` and the snippets
+read case text only from `cases.jsonl`, so an added case is found and ranked, but its full
+text is not shown yet (status 503 instead).
 
 ## Whole build on the full dataset (measured)
 
