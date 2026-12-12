@@ -16,6 +16,8 @@
 //                       optional &k=N (1-50, default 10) suggestions
 // A wrong request (q too long, bad k) gets status 400 and {"error": "..."}.
 //   GET /api/search     ?q=query  ->  the cases with every word, best first
+//                       optional &n=N (1-50, default 10) results
+//                       (q too long or bad n: status 400, like /api/complete)
 // ---------------------------------------------------------------
 
 #include <chrono>
@@ -36,6 +38,9 @@ using json = nlohmann::json;
 const size_t MAX_QUERY_LENGTH = 200;
 // Most suggestions one request may ask for with ?k=.
 const long MAX_SUGGESTIONS = 50;
+// Search results: default and most one request may ask for with ?n=.
+const size_t DEFAULT_RESULTS = 10;
+const long MAX_RESULTS = 50;
 
 static void sendJson(httplib::Response& res, const json& body, int status = 200) {
     res.status = status;
@@ -57,16 +62,18 @@ static void sendError(httplib::Response& res, int status, const std::string& mes
     sendJson(res, {{"error", message}}, status);
 }
 
-// Reads ?k= as a whole number from 1 to MAX_SUGGESTIONS (default TRIE_TOP_K).
-// Returns false if it is given but not such a number.
-static bool readK(const httplib::Request& req, size_t& k) {
-    k = TRIE_TOP_K;
-    if (!req.has_param("k")) return true;
-    const std::string text = req.get_param_value("k");
+// Reads the parameter `name` (e.g. ?k=5) as a whole number from 1 to `max`;
+// `count` = `defaultValue` if it is not given. Returns false if it is given
+// but not such a number.
+static bool readCount(const httplib::Request& req, const char* name, size_t defaultValue,
+                      long max, size_t& count) {
+    count = defaultValue;
+    if (!req.has_param(name)) return true;
+    const std::string text = req.get_param_value(name);
     char* end = nullptr;
     long value = std::strtol(text.c_str(), &end, 10);
-    if (text.empty() || *end != '\0' || value < 1 || value > MAX_SUGGESTIONS) return false;
-    k = static_cast<size_t>(value);
+    if (text.empty() || *end != '\0' || value < 1 || value > max) return false;
+    count = static_cast<size_t>(value);
     return true;
 }
 
@@ -120,7 +127,7 @@ int main(int argc, char* argv[]) {
             return;
         }
         size_t k = 0;
-        if (!readK(req, k)) {
+        if (!readCount(req, "k", TRIE_TOP_K, MAX_SUGGESTIONS, k)) {
             sendError(res, 400, "k must be a whole number from 1 to " + std::to_string(MAX_SUGGESTIONS));
             return;
         }
@@ -140,11 +147,20 @@ int main(int argc, char* argv[]) {
     // own state, so only one search runs at a time (searchLock).
     std::mutex searchLock;
     server.Get("/api/search", [&](const httplib::Request& req, httplib::Response& res) {
-        const std::string query = req.get_param_value("q");
+        const std::string query = req.get_param_value("q");   // "" if q is missing
+        if (query.size() > MAX_QUERY_LENGTH) {
+            sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
+            return;
+        }
+        size_t n = 0;
+        if (!readCount(req, "n", DEFAULT_RESULTS, MAX_RESULTS, n)) {
+            sendError(res, 400, "n must be a whole number from 1 to " + std::to_string(MAX_RESULTS));
+            return;
+        }
         SearchResults r;
         {
             std::lock_guard<std::mutex> guard(searchLock);
-            r = engine.search(query);
+            r = engine.search(query, n);
         }
         json results = json::array();
         for (size_t i = 0; i < r.top.size(); i++) {
