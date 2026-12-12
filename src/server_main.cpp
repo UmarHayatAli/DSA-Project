@@ -13,6 +13,8 @@
 // Endpoints (all answer JSON):
 //   GET /api/health     is the server up, how big is the loaded index
 //   GET /api/complete   ?q=typed text  ->  ways to finish its last word
+//                       optional &k=N (1-50, default 10) suggestions
+// A wrong request (q too long, bad k) gets status 400 and {"error": "..."}.
 // ---------------------------------------------------------------
 
 #include <chrono>
@@ -26,9 +28,34 @@
 
 using json = nlohmann::json;
 
+// Longest text accepted in ?q= (a search box never needs more).
+const size_t MAX_QUERY_LENGTH = 200;
+// Most suggestions one request may ask for with ?k=.
+const long MAX_SUGGESTIONS = 50;
+
 static void sendJson(httplib::Response& res, const json& body, int status = 200) {
     res.status = status;
-    res.set_content(body.dump(), "application/json; charset=utf-8");
+    // error_handler_t::replace: text that is not valid UTF-8 (anyone can send
+    // any bytes in a URL) is written with U+FFFD instead of throwing.
+    res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace),
+                    "application/json; charset=utf-8");
+}
+
+static void sendError(httplib::Response& res, int status, const std::string& message) {
+    sendJson(res, {{"error", message}}, status);
+}
+
+// Reads ?k= as a whole number from 1 to MAX_SUGGESTIONS (default TRIE_TOP_K).
+// Returns false if it is given but not such a number.
+static bool readK(const httplib::Request& req, size_t& k) {
+    k = TRIE_TOP_K;
+    if (!req.has_param("k")) return true;
+    const std::string text = req.get_param_value("k");
+    char* end = nullptr;
+    long value = std::strtol(text.c_str(), &end, 10);
+    if (text.empty() || *end != '\0' || value < 1 || value > MAX_SUGGESTIONS) return false;
+    k = static_cast<size_t>(value);
+    return true;
 }
 
 int main(int argc, char* argv[]) {
@@ -75,12 +102,28 @@ int main(int argc, char* argv[]) {
     // complete() is const and only reads the trie, so requests on several
     // server threads can call it at the same time.
     server.Get("/api/complete", [&](const httplib::Request& req, httplib::Response& res) {
-        const std::string typed = req.get_param_value("q");
+        const std::string typed = req.get_param_value("q");   // "" if q is missing
+        if (typed.size() > MAX_QUERY_LENGTH) {
+            sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
+            return;
+        }
+        size_t k = 0;
+        if (!readK(req, k)) {
+            sendError(res, 400, "k must be a whole number from 1 to " + std::to_string(MAX_SUGGESTIONS));
+            return;
+        }
         auto t0 = std::chrono::steady_clock::now();
-        std::vector<std::string> suggestions = engine.complete(typed);
+        std::vector<std::string> suggestions = engine.complete(typed, k);
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t0).count();
         sendJson(res, {{"query", typed}, {"suggestions", suggestions}, {"ms", ms}});
+    });
+
+    // One line per request: status, path, time to answer.
+    server.set_logger([](const httplib::Request& req, const httplib::Response& res) {
+        std::cout << res.status << " " << req.method << " " << req.path;
+        if (req.has_param("q")) std::cout << "  q=\"" << req.get_param_value("q") << "\"";
+        std::cout << std::endl;
     });
 
     std::cout << "listening on http://localhost:" << port << "  (Ctrl+C stops)" << std::endl;
