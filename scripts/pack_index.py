@@ -30,6 +30,13 @@ What the script does:
             search, a case, the web page) and measure the server's memory:
             the peak RAM (Windows: peak working set, Linux: VmHWM) must stay
             far below the 512 MB of Render's free plan.
+    STEP 6  (only with --upload TAG) Upload the package and its .sha256 to the
+            GitHub Release TAG of this repository (made if it does not exist;
+            an older file with the same name is replaced). The Docker build
+            then downloads it from
+            https://github.com/<owner>/<repo>/releases/download/TAG/<name>.tar.gz
+            Needs a GitHub token with write access to the repository, in the
+            GITHUB_TOKEN environment variable (or a logged-in "gh" program).
 
 Usage (run from the project folder, after compiling with CMake):
     python scripts/pack_index.py               full dataset  -> deploy/caselaw-index-full.tar.gz
@@ -37,6 +44,8 @@ Usage (run from the project folder, after compiling with CMake):
     python scripts/pack_index.py --sample      200 cases      -> deploy/caselaw-index-sample.tar.gz
     python scripts/pack_index.py --check FILE  only STEP 5, for a package made before
                                                (e.g. one downloaded from the release)
+    add --upload TAG to any of these to upload the package, e.g.
+    python scripts/pack_index.py --check deploy/caselaw-index-full.tar.gz --upload index-v1
 
 Only the Python standard library is used.
 """
@@ -47,6 +56,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -167,8 +177,9 @@ def package_members(index_dir, cases_path):
     """(path on disk, path in the package) of every file the server needs."""
     barrels = sorted(f for f in os.listdir(index_dir)
                      if f.startswith("barrel_") and f.endswith(".bin"))
-    members = [(os.path.join(index_dir, f), "index/" + f) for f in SERVER_FILES + barrels]
-    members.append((os.path.join(index_dir, "PACKAGE.txt"), "index/PACKAGE.txt"))
+    # PACKAGE.txt first: it can be read without unpacking the rest.
+    members = [(os.path.join(index_dir, "PACKAGE.txt"), "index/PACKAGE.txt")]
+    members += [(os.path.join(index_dir, f), "index/" + f) for f in SERVER_FILES + barrels]
     members.append((cases_path, "data/cases.jsonl"))
     return members
 
@@ -356,18 +367,155 @@ def check_package(package_path):
     return memory
 
 
+# ---------------------------------------------------------------
+# STEP 6: upload to a GitHub Release
+# ---------------------------------------------------------------
+
+API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+
+
+def github_repo():
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=PROJECT_DIR,
+                         capture_output=True, text=True).stdout.strip()
+    match = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(\.git)?/?$", url)
+    if not match:
+        sys.exit("ERROR: the git remote 'origin' is not a GitHub repository: %s" % url)
+    return match.group(1), match.group(2)
+
+
+def github_token():
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        if os.environ.get(name, "").strip():
+            return os.environ[name].strip()
+    if shutil.which("gh"):
+        result = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    sys.exit("ERROR: no GitHub token. Make one on GitHub (Settings -> Developer settings ->\n"
+             "       Fine-grained tokens, this repository, Contents: Read and write) and run\n"
+             "       $env:GITHUB_TOKEN = \"<token>\"   (PowerShell) before this script.")
+
+
+def api(method, url, token, data=None):
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "caselaw-pack-index"}
+    body = None
+    if data is not None:
+        body = json.dumps(data).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=body, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        try:
+            return error.code, json.loads(raw)
+        except ValueError:
+            return error.code, raw.decode("utf-8", "replace")
+
+
+class UploadProgress:
+    """A file that prints how much of it was read (sent)."""
+
+    def __init__(self, path):
+        self.file = open(path, "rb")
+        self.size = os.path.getsize(path)
+        self.done, self.next_report, self.start = 0, 0, time.time()
+
+    def read(self, n=-1):
+        block = self.file.read(1 << 20 if n is None or n < 0 else n)
+        self.done += len(block)
+        if self.size and self.done * 100 // self.size >= self.next_report:
+            speed = self.done / 1e6 / max(time.time() - self.start, 0.001)
+            print("    %3d%%  %s of %s  (%.2f MB/s)" % (self.done * 100 // self.size, mb(self.done),
+                                                     mb(self.size), speed), flush=True)
+            self.next_report = self.done * 100 // self.size + 10
+        return block
+
+    def close(self):
+        self.file.close()
+
+
+def upload_asset(release, path, token):
+    name = os.path.basename(path)
+    for asset in release.get("assets", []):            # replace an older file of the same name
+        if asset["name"] == name:
+            api("DELETE", asset["url"], token)
+    url = release["upload_url"].split("{")[0] + "?name=" + urllib.parse.quote(name)
+    content_type = "application/gzip" if name.endswith(".gz") else "text/plain"
+    for attempt in range(1, 4):
+        body = UploadProgress(path)
+        request = urllib.request.Request(url, data=body, method="POST", headers={
+            "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+            "User-Agent": "caselaw-pack-index", "Content-Type": content_type,
+            "Content-Length": str(body.size)})
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                return json.loads(response.read())["browser_download_url"]
+        except (urllib.error.URLError, OSError) as error:
+            print("  attempt %d: %s" % (attempt, error))
+            # A broken upload can leave a half asset behind: remove it before trying again.
+            status, fresh = api("GET", release["url"], token)
+            if status == 200:
+                release = fresh
+                for asset in release.get("assets", []):
+                    if asset["name"] == name:
+                        api("DELETE", asset["url"], token)
+            time.sleep(5)
+        finally:
+            body.close()
+    sys.exit("ERROR: could not upload %s" % name)
+
+
+def upload(package_path, tag):
+    owner, repo = github_repo()
+    token = github_token()
+    base = "%s/repos/%s/%s" % (API, owner, repo)
+    with tarfile.open(package_path, "r:gz") as tar:
+        note = tar.extractfile("index/PACKAGE.txt").read().decode("utf-8")
+    with open(package_path + ".sha256", encoding="ascii") as f:
+        digest_line = f.read().strip()
+
+    status, release = api("GET", "%s/releases/tags/%s" % (base, urllib.parse.quote(tag)), token)
+    if status == 404:
+        body = ("Index package for deployment, made by `scripts/pack_index.py`.\n\n```\n%s```\n\n"
+                "SHA-256: `%s`\n\nIn the project folder: download, compare the checksum, then\n"
+                "`tar -xzf <file>` gives `index/` and `data/cases.jsonl`; start with `build/server index`."
+                % (note, digest_line))
+        status, release = api("POST", base + "/releases", token,
+                              {"tag_name": tag, "name": "Index package " + tag, "body": body})
+    if status not in (200, 201):
+        sys.exit("ERROR: GitHub answered %d: %s" % (status, str(release)[:300]))
+    print("  release %s of %s/%s" % (tag, owner, repo))
+    urls = []
+    for path in (package_path, package_path + ".sha256"):
+        print("  uploading %s (%s)" % (os.path.basename(path), mb(os.path.getsize(path))))
+        urls.append(upload_asset(release, path, token))
+    for url in urls:
+        print("  download: %s" % url)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Make the index package for deployment.")
     parser.add_argument("--cases", type=int, default=0, help="only the first N cases")
     parser.add_argument("--sample", action="store_true", help="the 200-case sample")
     parser.add_argument("--no-check", action="store_true", help="skip STEP 5")
     parser.add_argument("--check", metavar="FILE", help="only check a package made before")
+    parser.add_argument("--upload", metavar="TAG", help="upload to the GitHub Release TAG")
     args = parser.parse_args()
     if args.cases < 0:
         sys.exit("ERROR: --cases must be positive")
+    if args.upload:
+        github_repo()
+        github_token()          # stop now, not after building, if there is no token
     if args.check:
         print("STEP 5  checking %s with the server" % args.check)
         check_package(os.path.abspath(args.check))
+        if args.upload:
+            print("STEP 6  uploading to GitHub")
+            upload(os.path.abspath(args.check), args.upload)
         print("RESULT: OK")
         return
 
@@ -409,6 +557,9 @@ def main():
         print()
         print("STEP 5  checking the package with the server")
         check_package(package_path)
+    if args.upload:
+        print("STEP 6  uploading to GitHub")
+        upload(package_path, args.upload)
     print("RESULT: OK")
 
 
