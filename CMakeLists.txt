@@ -57,6 +57,19 @@ add_executable(search
     src/barrels.cpp
 )
 
+# autocomplete: finishes the last word of typed text, most frequent words first.
+add_executable(autocomplete
+    src/autocomplete_main.cpp
+    src/search.cpp
+    src/trie.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
+)
+
 # Unit tests.
 add_executable(test_tokenizer
     tests/test_tokenizer.cpp
@@ -109,6 +122,7 @@ add_executable(test_trie
 if(MINGW)
     target_link_options(build_index PRIVATE -static)
     target_link_options(search PRIVATE -static)
+    target_link_options(autocomplete PRIVATE -static)
     target_link_options(test_tokenizer PRIVATE -static)
     target_link_options(test_lexicon PRIVATE -static)
     target_link_options(test_forward_index PRIVATE -static)
