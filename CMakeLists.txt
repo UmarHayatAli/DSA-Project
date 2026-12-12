@@ -48,6 +48,7 @@ add_executable(build_index
 add_executable(search
     src/search_main.cpp
     src/search.cpp
+    src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
     src/tokenizer.cpp
@@ -61,6 +62,7 @@ add_executable(search
 add_executable(autocomplete
     src/autocomplete_main.cpp
     src/search.cpp
+    src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
     src/tokenizer.cpp
@@ -74,6 +76,7 @@ add_executable(autocomplete
 add_executable(server
     src/server_main.cpp
     src/search.cpp
+    src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
     src/tokenizer.cpp
@@ -122,6 +125,7 @@ add_executable(test_barrels
 add_executable(test_search
     tests/test_search.cpp
     src/search.cpp
+    src/semantic.cpp
     src/trie.cpp
     src/docindex.cpp
     src/tokenizer.cpp

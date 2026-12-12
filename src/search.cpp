@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 
 #include "forward_index.h"   // hitPosition, hitInTitle
 #include "tokenizer.h"
@@ -50,7 +51,26 @@ bool SearchEngine::open(const std::string& indexDir, std::string& error) {
     if (minYear_ > maxYear_) minYear_ = maxYear_ = 0;
 
     trie_.build(lexicon_);   // for autocomplete
+
+    // Word vectors for semantic search: optional (made by download_glove.py).
+    maxSemanticDf_ = static_cast<uint32_t>(SEMANTIC_MAX_DF_SHARE * docs_.size());
+    vectors_ = WordVectors();
+    const std::string vectorsPath = indexDir + "/vectors.bin";
+    if (std::filesystem::exists(vectorsPath) &&
+        !vectors_.load(vectorsPath, lexicon_.size(), error)) {
+        return false;
+    }
     return true;
+}
+
+std::vector<SimilarWord> SearchEngine::similarTo(uint32_t wordID) const {
+    std::vector<SimilarWord> result;
+    if (!vectors_.has(wordID) || lexicon_.get(wordID).df > maxSemanticDf_) return result;
+    auto notCommon = [this](uint32_t id) { return lexicon_.get(id).df <= maxSemanticDf_; };
+    for (const SimilarWord& s : vectors_.similarWords(wordID, SEMANTIC_EXTRA_WORDS, notCommon)) {
+        if (s.similarity >= SEMANTIC_MIN_SIMILARITY) result.push_back(s);
+    }
+    return result;
 }
 
 std::vector<std::string> SearchEngine::complete(const std::string& typed, size_t k) const {
@@ -106,7 +126,49 @@ static uint32_t smallestWindow(const std::vector<const std::vector<uint32_t>*>& 
     return best;
 }
 
-SearchResults SearchEngine::search(const std::string& query, size_t maxResults) {
+namespace {
+
+// The cases of one query word GROUP (the word and its similar words): every
+// case that contains at least one word of the group, sorted by docID.
+struct GroupList {
+    std::vector<uint32_t> docIDs;
+    // The words of the group in case docIDs[i] are entries[first[i] ... first[i + 1] - 1]:
+    // (word number in `lists`, index of the case in that word's list).
+    std::vector<uint32_t> first;
+    std::vector<std::pair<uint32_t, uint32_t>> entries;
+};
+
+// Merge the (docID-sorted) lists of the words `terms` into one GroupList.
+void mergeGroup(const std::vector<uint32_t>& terms, const std::vector<PostingList>& lists,
+                GroupList& out) {
+    std::vector<size_t> at(terms.size(), 0);
+    while (true) {
+        uint32_t next = UINT32_MAX;
+        bool any = false;
+        for (size_t i = 0; i < terms.size(); i++) {
+            const std::vector<Posting>& docs = lists[terms[i]].docs;
+            if (at[i] < docs.size()) {
+                any = true;
+                next = std::min(next, docs[at[i]].docID);
+            }
+        }
+        if (!any) break;
+        out.first.push_back(static_cast<uint32_t>(out.entries.size()));
+        out.docIDs.push_back(next);
+        for (size_t i = 0; i < terms.size(); i++) {
+            const std::vector<Posting>& docs = lists[terms[i]].docs;
+            if (at[i] < docs.size() && docs[at[i]].docID == next) {
+                out.entries.push_back({terms[i], static_cast<uint32_t>(at[i])});
+                at[i]++;
+            }
+        }
+    }
+    out.first.push_back(static_cast<uint32_t>(out.entries.size()));
+}
+
+}  // namespace
+
+SearchResults SearchEngine::search(const std::string& query, size_t maxResults, bool semantic) {
     auto start = std::chrono::steady_clock::now();
     SearchResults result;
 
@@ -131,30 +193,62 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults) 
     };
     if (wordIDs.empty() || !result.unknownWords.empty()) return finish();
 
-    // 3. Read the lists, shortest (rarest word) first.
-    std::sort(wordIDs.begin(), wordIDs.end(), [&](uint32_t a, uint32_t b) {
-        return lexicon_.get(a).df < lexicon_.get(b).df;
-    });
+    // 3. One group per query word: the word (weight 1) and, with semantic
+    //    search, its similar words (weight SEMANTIC_WEIGHT x similarity).
+    //    A word is used once, in the first group that wants it.
     const size_t m = wordIDs.size();
-    std::vector<PostingList> lists(m);
-    for (size_t i = 0; i < m; i++) {
-        if (!barrels_.read(wordIDs[i], lists[i])) return finish();
+    std::vector<uint32_t> termWord;            // term t = word termWord[t] ...
+    std::vector<double> termWeight;            // ... counted with this weight
+    std::vector<std::vector<uint32_t>> groupTerms(m);
+    for (size_t g = 0; g < m; g++) {
+        groupTerms[g].push_back(static_cast<uint32_t>(termWord.size()));
+        termWord.push_back(wordIDs[g]);
+        termWeight.push_back(1.0);
+    }
+    result.semantic = semantic && hasVectors();
+    if (result.semantic) {
+        for (size_t g = 0; g < m; g++) {
+            for (const SimilarWord& s : similarTo(wordIDs[g])) {
+                if (std::find(termWord.begin(), termWord.end(), s.wordID) != termWord.end()) continue;
+                groupTerms[g].push_back(static_cast<uint32_t>(termWord.size()));
+                termWord.push_back(s.wordID);
+                termWeight.push_back(SEMANTIC_WEIGHT * s.similarity);
+                result.addedWords.push_back(
+                    {lexicon_.get(s.wordID).word, lexicon_.get(wordIDs[g]).word, s.similarity});
+            }
+        }
     }
 
-    // 4. Intersect. match[c][i] = index of candidate c in list i.
+    // 4. Read the list of every word; merge each group's lists into one.
+    std::vector<PostingList> lists(termWord.size());
+    for (size_t t = 0; t < termWord.size(); t++) {
+        if (!barrels_.read(termWord[t], lists[t])) return finish();
+    }
+    std::vector<GroupList> groups(m);
+    for (size_t g = 0; g < m; g++) mergeGroup(groupTerms[g], lists, groups[g]);
+
+    // Groups with the fewest cases first (without semantic search: the
+    // rarest word first).
+    std::vector<size_t> order(m);
+    for (size_t g = 0; g < m; g++) order[g] = g;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return groups[a].docIDs.size() < groups[b].docIDs.size();
+    });
+
+    // 5. Intersect. match[c][i] = index of candidate c in group order[i].
+    const GroupList& shortest = groups[order[0]];
     std::vector<std::vector<uint32_t>> match;
-    match.reserve(lists[0].docs.size());
-    for (uint32_t k = 0; k < lists[0].docs.size(); k++) match.push_back({k});
+    match.reserve(shortest.docIDs.size());
+    for (uint32_t k = 0; k < shortest.docIDs.size(); k++) match.push_back({k});
     for (size_t i = 1; i < m && !match.empty(); i++) {
-        const std::vector<Posting>& docs = lists[i].docs;
+        const std::vector<uint32_t>& docs = groups[order[i]].docIDs;
         auto from = docs.begin();
         size_t kept = 0;
         for (std::vector<uint32_t>& cand : match) {
-            uint32_t docID = lists[0].docs[cand[0]].docID;
-            from = std::lower_bound(from, docs.end(), docID,
-                                    [](const Posting& p, uint32_t d) { return p.docID < d; });
+            uint32_t docID = shortest.docIDs[cand[0]];
+            from = std::lower_bound(from, docs.end(), docID);
             if (from == docs.end()) break;
-            if (from->docID == docID) {
+            if (*from == docID) {
                 cand.push_back(static_cast<uint32_t>(from - docs.begin()));
                 if (&match[kept] != &cand) match[kept] = std::move(cand);
                 kept++;
@@ -164,29 +258,48 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults) 
     }
     result.totalMatches = static_cast<uint32_t>(match.size());
 
-    // 5. Score every matching case.
+    // 6. Score every matching case.
     const double N = static_cast<double>(docs_.size());
-    std::vector<double> idf(m);
-    for (size_t i = 0; i < m; i++) {
-        double df = lexicon_.get(wordIDs[i]).df;
-        idf[i] = std::log(1.0 + N / df);
+    std::vector<double> idf(termWord.size());
+    for (size_t t = 0; t < termWord.size(); t++) {
+        double df = lexicon_.get(termWord[t]).df;
+        idf[t] = std::log(1.0 + N / df);
     }
     std::vector<SearchHit> scored;
     scored.reserve(match.size());
     std::vector<const std::vector<uint32_t>*> hitLists(m);
+    std::vector<std::vector<uint32_t>> groupHits(m);   // hits of several words of one group
     for (const std::vector<uint32_t>& cand : match) {
-        uint32_t docID = lists[0].docs[cand[0]].docID;
+        uint32_t docID = shortest.docIDs[cand[0]];
         double len = std::max<uint32_t>(1, docs_.get(docID).wordCount);
         double relevance = 0;
         uint32_t firstPosition = UINT32_MAX;
         for (size_t i = 0; i < m; i++) {
-            const std::vector<uint32_t>& hits = lists[i].docs[cand[i]].hits;
-            hitLists[i] = &hits;
-            double tf = 0;
-            for (uint32_t h : hits) tf += hitInTitle(h) ? TITLE_WEIGHT : 1.0;
-            relevance += idf[i] * tf * (BM25_K1 + 1) /
-                         (tf + BM25_K1 * (1 - BM25_B + BM25_B * len / avgLength_));
-            firstPosition = std::min(firstPosition, hitPosition(hits.front()));
+            const GroupList& group = groups[order[i]];
+            const uint32_t from = group.first[cand[i]], to = group.first[cand[i] + 1];
+            for (uint32_t e = from; e < to; e++) {
+                const uint32_t t = group.entries[e].first;
+                const std::vector<uint32_t>& hits = lists[t].docs[group.entries[e].second].hits;
+                double tf = 0;
+                for (uint32_t h : hits) tf += hitInTitle(h) ? TITLE_WEIGHT : 1.0;
+                relevance += termWeight[t] * idf[t] * tf * (BM25_K1 + 1) /
+                             (tf + BM25_K1 * (1 - BM25_B + BM25_B * len / avgLength_));
+                firstPosition = std::min(firstPosition, hitPosition(hits.front()));
+            }
+            if (to - from == 1) {
+                hitLists[i] = &lists[group.entries[from].first].docs[group.entries[from].second].hits;
+            } else {
+                // Several words of the group are in the case: all their hits,
+                // by position (a hit keeps its position in the high bits).
+                groupHits[i].clear();
+                for (uint32_t e = from; e < to; e++) {
+                    const std::vector<uint32_t>& hits =
+                        lists[group.entries[e].first].docs[group.entries[e].second].hits;
+                    groupHits[i].insert(groupHits[i].end(), hits.begin(), hits.end());
+                }
+                std::sort(groupHits[i].begin(), groupHits[i].end());
+                hitLists[i] = &groupHits[i];
+            }
         }
         double proximity = 1.0;
         if (m > 1) {
@@ -197,7 +310,7 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults) 
         scored.push_back({docID, relevance * proximity * early * metadataFactor(docID)});
     }
 
-    // 6. Keep the best ones (ties: lower docID first, so results are stable).
+    // 7. Keep the best ones (ties: lower docID first, so results are stable).
     size_t k = std::min(maxResults, scored.size());
     std::partial_sort(scored.begin(), scored.begin() + k, scored.end(),
                       [](const SearchHit& a, const SearchHit& b) {

@@ -39,6 +39,19 @@
 // AUTOCOMPLETE: open() also builds a trie of every lexicon word (trie.h).
 // complete("breach of con") finishes the LAST word of what is typed, the most
 // frequent words first: "breach of contract", "breach of control", ...
+//
+// SEMANTIC SEARCH (search(query, n, true)): open() also loads the GloVe word
+// vectors (vectors.bin, semantic.h) if the index folder has them. Every
+// query word then becomes a GROUP: the word itself and up to
+// SEMANTIC_EXTRA_WORDS similar words (cosine at least SEMANTIC_MIN_SIMILARITY):
+//   "stolen automobile" -> stolen AND (automobile OR car OR vehicle OR truck)
+// A case must still match every group, but any word of a group will do. A hit
+// of a similar word counts SEMANTIC_WEIGHT x similarity of a hit of the typed
+// word (in BM25, each word with its own idf), so cases with the typed words
+// still come first. Proximity and "early" use the hits of the whole group.
+// Words in more than SEMANTIC_MAX_DF_SHARE of all cases ("the", "court") are
+// never expanded and never added: they would match almost every case.
+// Without semantic search every group is one word, exactly as before.
 // ---------------------------------------------------------------
 #pragma once
 
@@ -49,6 +62,7 @@
 #include "barrels.h"
 #include "docindex.h"
 #include "lexicon.h"
+#include "semantic.h"
 #include "trie.h"
 
 // Ranking weights (see above).
@@ -61,10 +75,23 @@ const double PAGERANK_WEIGHT = 0.5;    // most cited case: score x 1.5
 const double RECENT_WEIGHT = 0.2;      // newest case: + 0.2
 const double SUPREME_WEIGHT = 0.1;     // Supreme Court: + 0.1
 
+// Semantic search (see above).
+const size_t SEMANTIC_EXTRA_WORDS = 3;         // similar words added per query word
+const double SEMANTIC_MIN_SIMILARITY = 0.6;    // cosine needed to be added
+const double SEMANTIC_WEIGHT = 0.5;            // a similar word's hit: 0.5 x similarity
+const double SEMANTIC_MAX_DF_SHARE = 0.5;      // words in more cases are not used
+
 // One ranked case.
 struct SearchHit {
     uint32_t docID = 0;
     double score = 0;
+};
+
+// A similar word that semantic search added to the query.
+struct AddedWord {
+    std::string word;        // e.g. "car"
+    std::string forWord;     // the query word it is similar to, e.g. "automobile"
+    float similarity = 0;    // cosine of the two word vectors
 };
 
 // Everything one search returns.
@@ -73,6 +100,8 @@ struct SearchResults {
     std::vector<std::string> unknownWords;   // words not in any case (then no match)
     uint32_t totalMatches = 0;               // cases that contain every word
     std::vector<SearchHit> top;              // the best cases, best first
+    bool semantic = false;                   // similar words were looked for
+    std::vector<AddedWord> addedWords;       // the similar words added to the query
     double milliseconds = 0;                 // time of the whole search
 };
 
@@ -84,13 +113,20 @@ public:
     SearchEngine& operator=(const SearchEngine&) = delete;
 
     // Load lexicon.bin, docindex.bin and the barrel table from `indexDir`
-    // (the folder written by build_index). Returns false and a message in
-    // `error` if a file is missing or the files do not belong together.
+    // (the folder written by build_index), and vectors.bin if it is there
+    // (scripts/download_glove.py). Returns false and a message in `error` if
+    // a file is missing or the files do not belong together.
     bool open(const std::string& indexDir, std::string& error);
 
     // Search for the cases that contain every word of `query`, best first,
-    // at most `maxResults` of them.
-    SearchResults search(const std::string& query, size_t maxResults = 10);
+    // at most `maxResults` of them. With `semantic`, words similar to the
+    // query words count too (see above); without vectors.bin it does nothing.
+    SearchResults search(const std::string& query, size_t maxResults = 10,
+                         bool semantic = false);
+
+    // The similar words semantic search adds for `wordID` (most similar
+    // first; empty without vectors or for a very common word).
+    std::vector<SimilarWord> similarTo(uint32_t wordID) const;
 
     // Autocomplete: up to `k` ways to finish the last word of `typed`, the
     // most frequent words first, each returned as the whole query
@@ -102,6 +138,8 @@ public:
     const DocIndex& docs() const { return docs_; }
     const Lexicon& lexicon() const { return lexicon_; }
     const Trie& trie() const { return trie_; }
+    const WordVectors& vectors() const { return vectors_; }
+    bool hasVectors() const { return vectors_.size() > 0; }
 
 private:
     double metadataFactor(uint32_t docID) const;
@@ -110,6 +148,8 @@ private:
     DocIndex docs_;
     BarrelReader barrels_;
     Trie trie_;                // every lexicon word, for complete()
+    WordVectors vectors_;      // GloVe vectors of lexicon words (may be empty)
+    uint32_t maxSemanticDf_ = 0;   // words in more cases are not used by semantic search
     double avgLength_ = 1;
     uint32_t minYear_ = 0, maxYear_ = 0;
 };
