@@ -15,9 +15,8 @@
 //
 // Endpoints (all answer JSON):
 //   GET /api/health     is the server up, how big is the loaded index
-//   GET /api/complete   ?q=typed text  ->  ways to finish its last word
-//                       optional &k=N (1-50, default 10) suggestions
-//   GET /api/suggest    ?q=typed text  ->  the same, as words with df (for the web page)
+//   GET /api/suggest    ?q=typed text  ->  ways to finish its last word, each with
+//                       its df; optional &k=N (1-50, default 10) suggestions
 //   GET /api/stats      numbers about the index (cases, words, years)
 //   GET /api/search     ?q=query  ->  the cases with every word, best first
 //                       optional &n=N (1-50, default 10) results per page
@@ -237,29 +236,6 @@ int main(int argc, char* argv[]) {
                        {"loadMs", loadMs}});
     });
 
-    // Autocomplete: finishes the last word of what is typed in the search box.
-    //   GET /api/complete?q=breach of con
-    //   -> {"query":"breach of con","suggestions":["breach of contract",...],"ms":0.01}
-    // complete() is const and only reads the trie, so requests on several
-    // server threads can call it at the same time.
-    server.Get("/api/complete", [&](const httplib::Request& req, httplib::Response& res) {
-        const std::string typed = req.get_param_value("q");   // "" if q is missing
-        if (typed.size() > MAX_QUERY_LENGTH) {
-            sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
-            return;
-        }
-        size_t k = 0;
-        if (!readCount(req, "k", TRIE_TOP_K, MAX_SUGGESTIONS, k)) {
-            sendError(res, 400, "k must be a whole number from 1 to " + std::to_string(MAX_SUGGESTIONS));
-            return;
-        }
-        auto t0 = std::chrono::steady_clock::now();
-        std::vector<std::string> suggestions = engine.complete(typed, k);
-        double ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - t0).count();
-        sendJson(res, {{"query", typed}, {"suggestions", suggestions}, {"ms", ms}});
-    });
-
 
     // ----- the endpoints used by the web page -----
 
@@ -285,27 +261,37 @@ int main(int argc, char* argv[]) {
                        {"semantic", engine.hasVectors()}});
     });
 
-    // Autocomplete for the web page: the last word of what is typed, as words
-    // with the number of cases that contain them.
-    //   GET /api/suggest?q=negl -> {"prefix":"negl","suggestions":[{"word":"negligence","df":6635},...]}
+    // Autocomplete: ways to finish the last word of what is typed, the most
+    // frequent first, each with the number of cases that contain it (df).
+    // The last word is found by SearchEngine::suggestLastWord(), the same rule as
+    // complete(): "breach of con", "breach-con" and "contract,con" all complete "con".
+    //   GET /api/suggest?q=negl&k=2
+    //   -> {"prefix":"negl","suggestions":[{"word":"neglect","df":28},...],"ms":0.01}
+    // It only reads the trie, so it needs no lock and never waits for a search.
     server.Get("/api/suggest", [&](const httplib::Request& req, httplib::Response& res) {
         const std::string typed = req.get_param_value("q");
         if (typed.size() > MAX_QUERY_LENGTH) {
             sendError(res, 400, "q is longer than " + std::to_string(MAX_QUERY_LENGTH) + " characters");
             return;
         }
-        size_t lastStart = typed.find_last_of(" ") == std::string::npos ? 0 : typed.find_last_of(" ") + 1;
-        json suggestions = json::array();
-        for (const std::string& full : engine.complete(typed, TRIE_TOP_K)) {
-            std::string word = full.substr(std::min(lastStart, full.size()));
-            uint32_t id = 0;
-            std::string lower = word;
-            for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            uint32_t df = engine.lexicon().lookup(lower, id) ? engine.lexicon().get(id).df : 0;
-            suggestions.push_back({{"word", lower}, {"df", df}});
+        size_t k = 0;
+        if (!readCount(req, "k", TRIE_TOP_K, MAX_SUGGESTIONS, k)) {
+            sendError(res, 400, "k must be a whole number from 1 to " + std::to_string(MAX_SUGGESTIONS));
+            return;
         }
-        sendJson(res, {{"prefix", typed.substr(std::min(lastStart, typed.size()))},
-                       {"suggestions", suggestions}});
+        // The trie gives each word with its df, so no second lexicon lookup is needed.
+        auto t0 = std::chrono::steady_clock::now();
+        size_t lastStart = 0;
+        std::vector<Suggestion> found = engine.suggestLastWord(typed, k, lastStart);
+        double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count();
+        json suggestions = json::array();
+        for (const Suggestion& s : found) {
+            suggestions.push_back({{"word", s.word}, {"df", s.df}});
+        }
+        std::string prefix = typed.substr(lastStart);   // lowercase, like the words
+        for (char& ch : prefix) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        sendJson(res, {{"prefix", prefix}, {"suggestions", suggestions}, {"ms", ms}});
     });
 
     // Search: the cases that contain every word of the query, best first.

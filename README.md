@@ -32,7 +32,7 @@ This README has three parts:
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
-| Web server + web UI | `build/server` loads the index once, serves the web page (`web/`) and answers `/api/search`, `/api/suggest`, `/api/case`, `/api/complete` as JSON: search, autocomplete, similar words and reading cases in the browser |
+| Web server + web UI | `build/server` loads the index once, serves the web page (`web/`) and answers `/api/search`, `/api/suggest`, `/api/case`, `/api/stats` as JSON: search, autocomplete, similar words and reading cases in the browser |
 | Semantic search | GloVe word vectors and our own cosine similarity: a query also finds similar words (`build/search --semantic`, `build/similar`) |
 
 **Part 1 (lexicon, forward index, inverted index), the barrels, search, autocomplete,
@@ -51,8 +51,9 @@ Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
 The web server and web UI (section 10) use all three: the search box shows autocomplete
 suggestions while typing, results are ranked by `SearchEngine::search`, and `semantic=1` turns
-on similar words. Server: Tahreem Zafar (`/api/health`, `/api/complete`) and Umar Hayat Ali
-(`/api/search`, `/api/suggest`, `/api/case`, `/api/stats`, the web page).
+on similar words. Server: Tahreem Zafar (`/api/health`, `/api/search` ranks and checks, `/api/suggest`
+last-word rule and `k`) and Umar Hayat Ali (`/api/search` pages, snippets and semantic,
+`/api/suggest`, `/api/case`, `/api/stats`, the web page).
 
 ### Left ⏳ (deadline: 16 Dec, viva 18 Dec)
 
@@ -200,10 +201,10 @@ Expected: `loaded 200 cases, 17516 words` and `listening on http://localhost:808
 search `negligence` (13 cases) and click a result to read the case. In a second terminal:
 
 ```
-curl.exe "http://localhost:8080/api/complete?q=negl"
+curl.exe "http://localhost:8080/api/suggest?q=negl"
 ```
 
-Expected: `{"ms":...,"query":"negl","suggestions":["neglect","neglected","negligence",...]}`
+Expected: `{"ms":...,"prefix":"negl","suggestions":[{"df":28,"word":"neglect"},...]}`
 (7 suggestions). Then search through the server:
 
 ```
@@ -841,7 +842,7 @@ Code: `include/search.h`, `src/search.cpp`, `src/search_main.cpp`.
 **Commands:**
 
 ```
-build/test_search                          45 unit tests, must end with "45 passed, 0 failed"
+build/test_search                          49 unit tests, must end with "49 passed, 0 failed"
 build/search index negligence              one query
 build/search index                         type queries, one per line (empty line quits)
 ```
@@ -936,7 +937,9 @@ capitals, empty prefix, unknown prefix). Then it builds a trie of 3,000 generate
 many shared prefixes and compares `suggest()` with a **brute-force** answer (look at every
 word, sort) for every prefix and `k` = 1, 3, 10, 11, 50, 5000: 33,678 comparisons, all equal.
 `test_search` has 8 more tests for `complete()` on its 12 cases (last word only, text before
-it kept, capitals, nothing after a space or punctuation).
+it kept, capitals, nothing after a space or punctuation) and 4 for `suggestLastWord()`, used by
+`/api/suggest` (words with their df, a hyphen or comma also ends a word, same order as
+`complete()`).
 
 **Result** (full dataset, measured):
 
@@ -970,8 +973,8 @@ the JSON answers on the sample:
 ```
 build/server index_sample                 (port 8080; build/server index_sample 8090 for another)
 
-GET /api/complete?q=Breach of contr&k=3
-{"ms":0.028,"query":"Breach of contr","suggestions":["Breach of contra","Breach of contract","Breach of contrary"]}
+GET /api/suggest?q=Breach of Con&k=3
+{"ms":0.014,"prefix":"con","suggestions":[{"df":151,"word":"contra"},{"df":116,"word":"considered"},{"df":110,"word":"consideration"}]}
 
 GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sorted; snippets left out)
 {"ms":0.24,"query":"negligence","words":["negligence"],"unknownWords":[],"totalMatches":13,
@@ -984,9 +987,8 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
 | Endpoint | Answer |
 |---|---|
 | `GET /api/health` | `{"status":"ok","cases":200,"words":17516,"loadMs":21.2}`: the server is up and what it loaded |
-| `GET /api/complete?q=TEXT` | up to 10 ways to finish the last word of `TEXT` (section 9), most frequent first |
-| `GET /api/complete?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
-| `GET /api/suggest?q=TEXT` | the same suggestions for the web page: only the last word, with its df (`{"word":"negligence","df":6635}`) |
+| `GET /api/suggest?q=TEXT` | up to 10 ways to finish the last word of `TEXT` (section 9), most frequent first, each with its df (`{"word":"negligence","df":6635}`); `prefix` = the last word, lowercase |
+| `GET /api/suggest?q=TEXT&k=N` | up to `N` suggestions, `N` from 1 to 50 |
 | `GET /api/stats` | cases, words, first and last year, whether word vectors are loaded |
 | `GET /api/case/ID` | the full case: title, citation, date, court, PageRank, head matter and every opinion |
 | `GET /api/search?q=QUERY` | the 10 best cases that contain every word of `QUERY` (section 8): rank, docID, title, citation, date, court, score; plus the cleaned `words`, the `unknownWords` (in no case, so no match), `totalMatches` and the search time `ms`; each result also has a `snippet` of the case text with the query words in `<mark>` |
@@ -1001,22 +1003,27 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
   `ws2_32` and threads, added to the `server` target in `CMakeLists.txt`.
 - `main()` opens a `SearchEngine` (section 8), which also builds the trie, before the server
   starts. A missing or wrong index folder stops the program with the same error as `search`.
-- `/api/complete` calls `SearchEngine::complete(q, k)` and returns its list unchanged: only
-  the last word is completed, the text before it stays as typed, and nothing is suggested
-  after a space. The server answers requests on several threads; that is safe because
-  `complete()` is `const` and only reads the trie.
+- `/api/suggest` calls `SearchEngine::suggestLastWord(q, k)`. It finds the last word by the
+  same rule as `complete()` (the letters and digits at the end, so `breach of con`,
+  `breach-con` and `contract,con` all complete `con`; nothing after a space) and returns the
+  trie's words with their df, so no second lexicon lookup is needed. `complete()` itself
+  uses `suggestLastWord()`, so the two can never disagree. The server answers requests on
+  several threads; that is safe because both are `const` and only read the trie.
+  (There was a second endpoint, `/api/complete`, that gave the same suggestions as whole
+  query texts. It was removed so there is one autocomplete endpoint; the one kept is the one
+  the web page uses.)
 - `/api/search` calls `SearchEngine::search(q, n)`, the same search and ranking as
   `build/search`, so both give the same cases in the same order. `search()` is **not**
   `const`: it reads the barrel files through the engine's own state. So a `std::mutex` lets
   only **one search run at a time**; other search requests wait for it. Suggestions do not
-  wait, because `complete()` does not take the lock. The title, citation, date and court of
+  wait, because `/api/suggest` does not take the lock. The title, citation, date and court of
   each result come from the document index (section 2), which is only read.
 - JSON is written with nlohmann/json (`third_party/json.hpp`).
 - Wrong requests do not crash the server:
 
   | Request | Answer |
   |---|---|
-  | `/api/complete`: `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
+  | `/api/suggest`: `q` missing or empty, or ending in a space | `200`, empty `suggestions` |
   | `/api/search`: `q` missing, empty or only punctuation | `200`, empty `words` and `results` |
   | `/api/search`: a word in no case | `200`, the word in `unknownWords`, no `results` |
   | `q` longer than 200 characters | `400`, `{"error":"q is longer than 200 characters"}` |
@@ -1047,7 +1054,8 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
     built-in demo data and says so in a small label.
 
 Code: `src/server_main.cpp`, the `server` target in `CMakeLists.txt`, `web/`. Server by
-Tahreem Zafar (`/api/health`, `/api/complete`, `/api/search` with ranks and input checks);
+Tahreem Zafar (`/api/health`, `/api/search` with ranks and input checks, `/api/suggest`
+last-word rule, `k` and `suggestLastWord()`);
 snippets, pages and `semantic=1` in `/api/search`, `/api/suggest`, `/api/case`, `/api/stats`
 and the web page by Umar Hayat Ali.
 
@@ -1057,8 +1065,8 @@ and the web page by Umar Hayat Ali.
 build/server index_sample 8080 sample/sample.jsonl          start on the sample, open http://localhost:8080
 build/server index                                          start on the full dataset
 curl.exe "http://localhost:8080/api/health"
-curl.exe "http://localhost:8080/api/complete?q=negl"
-curl.exe "http://localhost:8080/api/complete?q=breach%20of%20contr&k=5"
+curl.exe "http://localhost:8080/api/suggest?q=negl"
+curl.exe "http://localhost:8080/api/suggest?q=breach%20of%20contr&k=5"
 curl.exe "http://localhost:8080/api/search?q=negligence"
 curl.exe "http://localhost:8080/api/search?q=breach%20of%20contract&n=20"
 ```
