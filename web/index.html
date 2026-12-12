@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Caselaw — Search 172 years of Arkansas law</title>
+  <meta name="description" content="Search 54,359 Arkansas court decisions from 1837 to 2009. A search engine built from scratch in C++ for CS-250 Data Structures &amp; Algorithms, NUST SEECS.">
+  <meta name="theme-color" content="#0E1512">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230E1512'/%3E%3Crect x='5' y='5' width='54' height='54' rx='7' fill='none' stroke='%23B08D57' stroke-width='1.5'/%3E%3Ctext x='32' y='46' font-family='Georgia,serif' font-size='40' text-anchor='middle' fill='%23D9BC87'%3E%C2%A7%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=Instrument+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&display=swap">
+  <link rel="preload" as="image" href="assets/hero-library.jpg">
+  <link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Logo mark, reused via <use> -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <symbol id="mark" viewBox="0 0 40 40">
+      <rect x="1" y="1" width="38" height="38" rx="5" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".55"/>
+      <path d="M20 7.5v25M12.5 32.5h15" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+      <path d="M8 13.5h24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+      <circle cx="20" cy="10.6" r="1.5" fill="currentColor"/>
+      <path d="M8 13.5l-3.4 8.2M8 13.5l3.4 8.2M32 13.5l-3.4 8.2M32 13.5l3.4 8.2" fill="none" stroke="currentColor" stroke-width=".9" stroke-linecap="round"/>
+      <path d="M4.2 21.7a3.8 2.2 0 0 0 7.6 0zM28.2 21.7a3.8 2.2 0 0 0 7.6 0z" fill="currentColor" opacity=".85"/>
+    </symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <!-- Slim header (results + reader). The search box "morphs" into this bar. -->
+  <header class="topbar" id="topbar" hidden>
+    <div class="topbar__inner">
+      <a class="brand brand--compact" href="#/" aria-label="Caselaw home">
+        <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
+        <span class="brand__name">Caselaw</span>
+      </a>
+      <form class="search search--compact" id="search-top" role="search" autocomplete="off" novalidate>
+        <label class="visually-hidden" for="q-top">Search Arkansas cases</label>
+        <svg class="search__icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input class="search__input" id="q-top" name="q" type="search" spellcheck="false"
+               placeholder="Search the reports…" enterkeyhint="search"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ac-top">
+        <button class="search__submit" type="submit">
+          <span class="visually-hidden">Search</span>
+          <svg aria-hidden="true"><use href="#i-arrow"/></svg>
+        </button>
+        <ul class="ac" id="ac-top" role="listbox" aria-label="Suggestions" hidden></ul>
+      </form>
+      <p class="demo-pill" title="The search server could not be reached, so built-in sample data is shown" hidden><span class="demo-pill__dot" aria-hidden="true"></span><span class="demo-pill__text">Demo data — server offline</span></p>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+
+    <!-- ===================== HOME ===================== -->
+    <section class="view view--home" id="view-home" aria-labelledby="home-title" hidden>
+      <div class="hero">
+        <div class="hero__bg" aria-hidden="true"></div>
+        <div class="hero__inner">
+          <nav class="hero__nav" aria-label="Site">
+            <a class="brand" href="#/" aria-label="Caselaw home">
+              <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
+              <span class="brand__name">Caselaw</span>
+            </a>
+            <div class="hero__meta">
+              <p class="hero__edition">The Arkansas Reports <span aria-hidden="true">·</span> <span aria-label="1837 to 2009">MDCCCXXXVII–MMIX</span></p>
+              <p class="demo-pill" title="The search server could not be reached, so built-in sample data is shown" hidden><span class="demo-pill__dot" aria-hidden="true"></span><span class="demo-pill__text">Demo data — server offline</span></p>
+            </div>
+          </nav>
+
+          <div class="hero__content">
+            <p class="eyebrow reveal" style="--d:0">§ <span>Supreme Court &amp; Court of Appeals of Arkansas</span></p>
+            <h1 class="hero__title reveal" id="home-title" style="--d:1">Search <em>172&nbsp;years</em> of Arkansas&nbsp;law.</h1>
+
+            <form class="search search--hero reveal" id="search-home" role="search" autocomplete="off" novalidate style="--d:2">
+              <label class="visually-hidden" for="q-home">Search Arkansas cases</label>
+              <svg class="search__icon" aria-hidden="true"><use href="#i-search"/></svg>
+              <input class="search__input" id="q-home" name="q" type="search" spellcheck="false"
+                     placeholder="Try “negligence” or “breach of contract”"
+                     data-placeholder-short="Try “negligence”" enterkeyhint="search"
+                     role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ac-home"
+                     aria-describedby="home-hint">
+              <button class="search__submit" type="submit">
+                <span class="search__submit-label">Search</span>
+                <svg aria-hidden="true"><use href="#i-arrow"/></svg>
+              </button>
+              <ul class="ac" id="ac-home" role="listbox" aria-label="Suggestions" hidden></ul>
+            </form>
+            <p class="visually-hidden" id="home-hint">Type to see word suggestions. Use the up and down arrow keys to choose one.</p>
+
+            <div class="chips reveal" style="--d:3">
+              <span class="chips__label">Try</span>
+              <ul class="chips__list" id="example-chips">
+                <li><a class="chip" href="#/search?q=negligence">negligence</a></li>
+                <li><a class="chip" href="#/search?q=breach%20of%20contract">breach of contract</a></li>
+                <li><a class="chip" href="#/search?q=habeas%20corpus">habeas corpus</a></li>
+                <li><a class="chip" href="#/search?q=adverse%20possession">adverse possession</a></li>
+                <li><a class="chip" href="#/search?q=workers%20compensation">workers compensation</a></li>
+              </ul>
+            </div>
+          </div>
+
+          <figure class="timeline reveal" style="--d:4" aria-label="Coverage: 1837 to 2009">
+            <div class="timeline__rail" aria-hidden="true">
+              <span class="timeline__glint"></span>
+            </div>
+            <figcaption class="timeline__labels">
+              <span class="timeline__year" data-stat="firstYear">1837</span>
+              <span class="timeline__stats">
+                <span><b data-stat="cases">54,359</b> decisions</span>
+                <span class="dot" aria-hidden="true">·</span>
+                <span><b data-stat="words">221,742</b> indexed words</span>
+                <span class="dot" aria-hidden="true">·</span>
+                <span><b data-stat="barrels">20</b> barrels</span>
+              </span>
+              <span class="timeline__year" data-stat="lastYear">2009</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+
+      <section class="method" aria-labelledby="method-title">
+        <div class="method__inner">
+          <header class="method__head">
+            <p class="label">How it works</p>
+            <h2 class="method__title" id="method-title">From a query to a ranked list, in our own&nbsp;C++.</h2>
+          </header>
+          <ol class="method__steps">
+            <li>
+              <span class="method__num" aria-hidden="true">I</span>
+              <h3>Lexicon</h3>
+              <p>Every distinct word in the reports gets a numeric wordID and its document frequency.</p>
+            </li>
+            <li>
+              <span class="method__num" aria-hidden="true">II</span>
+              <h3>Inverted index</h3>
+              <p>For each word, a docID-sorted list of the cases it appears in, with every position.</p>
+            </li>
+            <li>
+              <span class="method__num" aria-hidden="true">III</span>
+              <h3>Barrels</h3>
+              <p>The index is cut into <span data-stat="barrels">20</span> barrels by wordID, so a query reads only the lists it needs.</p>
+            </li>
+            <li>
+              <span class="method__num" aria-hidden="true">IV</span>
+              <h3>Ranking</h3>
+              <p>Lists are intersected rarest-first, then scored by BM25, word proximity and PageRank.</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+    </section>
+
+    <!-- ===================== RESULTS ===================== -->
+    <section class="view view--results" id="view-results" aria-labelledby="results-title" hidden>
+      <div class="results">
+        <div class="results__main">
+          <header class="results__head">
+            <p class="label">Results for</p>
+            <h1 class="results__title" id="results-title" tabindex="-1"></h1>
+            <p class="results__meta" id="results-meta" aria-live="polite"></p>
+          </header>
+          <div id="results-body"></div>
+          <nav class="pager" id="pager" aria-label="Result pages" hidden></nav>
+        </div>
+        <aside class="results__aside" id="results-aside" aria-label="About this search"></aside>
+      </div>
+    </section>
+
+    <!-- ===================== CASE READER ===================== -->
+    <section class="view view--case" id="view-case" aria-labelledby="case-title" hidden>
+      <div class="reader" id="reader"></div>
+    </section>
+
+  </main>
+
+  <footer class="footer" id="footer">
+    <div class="footer__inner">
+      <div class="footer__brand">
+        <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
+        <div>
+          <p class="footer__team">M. Aizaz Wajid <span aria-hidden="true">·</span> Umar Hayat Ali <span aria-hidden="true">·</span> Tahreem Zafar</p>
+          <p class="footer__course">CS-250 Data Structures &amp; Algorithms <span aria-hidden="true">·</span> NUST SEECS</p>
+        </div>
+      </div>
+      <p class="footer__credit">Case data: <span>Caselaw Access Project, Harvard Law School Library (CC0)</span></p>
+    </div>
+  </footer>
+
+  <!-- Match navigator for the reader -->
+  <div class="matchnav" id="matchnav" role="region" aria-label="Query matches" hidden>
+    <span class="matchnav__label" aria-hidden="true">Find in this case</span>
+    <span class="matchnav__count" id="matchnav-count" aria-live="polite"></span>
+    <button class="matchnav__btn" id="match-prev" type="button" aria-label="Previous match (Shift+N)"><svg aria-hidden="true"><use href="#i-up"/></svg></button>
+    <button class="matchnav__btn" id="match-next" type="button" aria-label="Next match (N)"><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+  </div>
+
+
+  <script src="assets/demo-data.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
