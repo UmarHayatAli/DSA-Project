@@ -46,7 +46,7 @@ their own branch. Write your name in the table when you start.
 | Part | Member | What to build | Files | Done when |
 |---|---|---|---|---|
 | A: Search + ranking | Umar Hayat Ali | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | ✅ Done (section 8) |
-| B: Autocomplete | | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `test_trie.cpp` | Suggestions in under 100 ms |
+| B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `test_trie.cpp` | Suggestions in under 100 ms |
 | C: Semantic search | | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
 
 **Part B: autocomplete.** Put every word of the lexicon into a trie (one node per letter).
