@@ -98,19 +98,25 @@ static std::string getString(const json& obj, const char* key) {
     return "";
 }
 
-// Read the JSON of one case straight from cases.jsonl (the document index
-// knows where its line starts and how long it is).
-static bool readCase(const std::string& casesPath, const DocInfo& info, json& out) {
-    std::ifstream in(casesPath, std::ios::binary);
+// Read the JSON of one case straight from its .jsonl file (the document index
+// knows where its line starts and how long it is): cases.jsonl for built
+// cases, <index>/added.jsonl for cases added with add_cases or /api/add.
+static bool readCase(const std::string& path, const DocInfo& info, json& out) {
+    std::ifstream in(path, std::ios::binary);
     if (!in || info.length == 0) return false;
     std::string line(info.length, '\0');
     in.seekg(static_cast<std::streamoff>(info.offset));
     if (!in.read(&line[0], info.length)) return false;
     out = json::parse(line, nullptr, false);
+    if (out.is_discarded()) return false;
     // The case must be the one the index means (a wrong cases.jsonl, e.g. the
     // full file with the sample index, would otherwise show other cases).
-    return !out.is_discarded() && out.contains("id") && out["id"].is_number_integer() &&
-           out["id"].get<uint64_t>() == info.capId;
+    // A plain-text case has no CAP id (0 in the document index), so the title
+    // is compared too (taken the same way as DocIndex::add does).
+    uint64_t id = out.contains("id") && out["id"].is_number_integer() ? out["id"].get<uint64_t>() : 0;
+    std::string title = getString(out, "name_abbreviation");
+    if (title.empty()) title = getString(out, "name");
+    return id == info.capId && title == info.title;
 }
 
 // All searchable text of a case: head matter, then every opinion.
@@ -242,8 +248,16 @@ int main(int argc, char* argv[]) {
     const bool haveCases = static_cast<bool>(std::ifstream(casesPath));
     if (!haveCases) {
         std::cout << "note: " << casesPath << " not found, results have no snippets and "
-                  << "/api/case is off\n";
+                  << "/api/case is off (except for added cases)\n";
     }
+    // The text of one case: built cases are in cases.jsonl, added ones in
+    // <index>/added.jsonl (SearchEngine::addCases writes it).
+    const std::string addedPath = indexDir + "/added.jsonl";
+    auto caseJson = [&](uint32_t docID, json& c) {
+        const DocInfo& d = engine.docs().get(docID);
+        if (engine.isAdded(docID)) return readCase(addedPath, d, c);
+        return haveCases && readCase(casesPath, d, c);
+    };
     uint32_t firstYear = 0, lastYear = 0;
     for (uint32_t d = 0; d < engine.docs().size(); d++) {
         uint32_t y = engine.docs().get(d).date / 10000;
@@ -337,8 +351,7 @@ int main(int argc, char* argv[]) {
             const SearchHit& hit = r.top[i];
             const DocInfo& d = engine.docs().get(hit.docID);   // only read, safe without the lock
             json c;
-            std::string snippet =
-                haveCases && readCase(casesPath, d, c) ? makeSnippet(caseText(c), markWords) : "";
+            std::string snippet = caseJson(hit.docID, c) ? makeSnippet(caseText(c), markWords) : "";
             results.push_back({{"rank", i + 1},
                                {"docID", hit.docID},
                                {"title", d.title},
@@ -371,7 +384,7 @@ int main(int argc, char* argv[]) {
         }
         const DocInfo& d = engine.docs().get(static_cast<uint32_t>(id));
         json c;
-        if (!haveCases || !readCase(casesPath, d, c)) {
+        if (!caseJson(static_cast<uint32_t>(id), c)) {
             sendError(res, 503, "the case text is not available on this server");
             return;
         }
