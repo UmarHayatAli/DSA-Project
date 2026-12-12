@@ -33,47 +33,33 @@ This README has three parts:
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
 | Web server: autocomplete | `build/server` loads the index once and answers `/api/complete?q=...` with suggestions as JSON, for the search box of the web UI |
+| Semantic search | GloVe word vectors and our own cosine similarity: a query also finds similar words (`build/search --semantic`, `build/similar`) |
 
-**Part 1 (lexicon, forward index, inverted index), the barrels, search and autocomplete are
-complete** and tested on the full dataset: 7 test programs pass and all 5 index checks print
-`CHECK OK`.
+**Part 1 (lexicon, forward index, inverted index), the barrels, search, autocomplete and
+semantic search are complete** and tested on the full dataset: 8 test programs pass and all 5
+index checks print `CHECK OK`.
 
 Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
-### Next step ⏳ Semantic search (deadline: 16 Dec)
+### Last step ✅ Search, autocomplete and semantic search
 
-Search and ranking (Part A) and autocomplete (Part B) are done. Semantic search (Part C) is
-the last part of this step; it only uses finished code. Write your name in the table when you
-start.
-
-| Part | Member | What to build | Files | Done when |
+| Part | Member | What was built | Files | Result |
 |---|---|---|---|---|
 | A: Search + ranking | Umar Hayat Ali | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | ✅ Done (section 8) |
 | B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `autocomplete_main.cpp`, `test_trie.cpp` | ✅ Done (section 9), 0.001 ms per suggestion |
-| C: Semantic search | M. Aizaz Wajid | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
+| C: Semantic search | M. Aizaz Wajid | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `similar_main.cpp`, `test_semantic.cpp` | ✅ Done (section 11), "automobile" also finds "car", "vehicle" |
 
-**Part B: autocomplete** is done: see section 9. The web server (section 10) already
-answers `/api/complete?q=...` with it, so the web UI can ask for suggestions on every key
-press.
+For the web UI: the web server (section 10) already answers `/api/complete?q=...` with the
+autocomplete suggestions (`SearchEngine::complete(typed)`), so the web page can ask for them on
+every key press. `SearchEngine::search(query, n, true)` is the semantic search (e.g. a
+"similar words" checkbox next to the search box).
 
-**Part C: semantic search.** The course requires the GloVe 6B 100d vectors and our own
-cosine similarity (no LLMs, no ML libraries).
-
-- A script downloads `glove.6B.zip` (822 MB) from the Stanford GloVe page, takes
-  `glove.6B.100d.txt` and keeps only the words in our lexicon, saved as
-  `index/vectors.bin` (wordID → 100 floats; not in Git, like `data/`).
-- `cosine(a, b) = (a · b) / (|a| × |b|)`, written by us; store each vector's length once.
-- `similarWords(word, k)` = the `k` lexicon words with the highest cosine.
-- At the end, the search (`SearchEngine`, section 8) adds these words to the query with a
-  lower weight.
+### Next step ⏳ Adding documents, web UI, deployment (deadline: 16 Dec)
 
 **Every part:** start with `git switch main`, `git pull`, then work on your own branch. Add
 your files to `CMakeLists.txt` (if Git shows a conflict there, keep both sides). Add unit
-tests; `ctest --test-dir build` must pass. Measure on the full dataset, add a section to
-Part 3 of this README (11. Semantic search: what it is, how it is done,
-commands, result), then merge into `main`.
-
-### Left (after the next step)
+tests; `ctest --test-dir build` must pass. Add a section to Part 3 of this README (what it
+is, how it is done, commands, result), then merge into `main`.
 
 | Part | Requirement from the course description | Deadline |
 |---|---|---|
@@ -160,7 +146,7 @@ cmake --build build               (again after every code change or git pull)
 ctest --test-dir build
 ```
 
-Expected: no errors, and `100% tests passed out of 7`.
+Expected: no errors, and `100% tests passed out of 8`.
 
 ### Step 5: Build the indexes on the 200-case sample (under 1 second)
 
@@ -254,7 +240,31 @@ five lines starting with `CHECK OK`. Then `build/search index negligence` must p
 `6635 cases contain every word`, and `build/autocomplete index neg` must print
 `negligence  (in 6635 cases)` first.
 
-**✅ You are now at the current level.** The next step is semantic search (see Part 1).
+### Step 8: Download the word vectors for semantic search (one-time, about 3 minutes)
+
+```
+python scripts/download_glove.py index index_sample
+```
+
+It downloads only the 134 MB that hold `glove.6B.100d.txt` (not the whole 822 MB zip) into
+`data/glove/`, then writes `vectors.bin` into both index folders. Expected at the end:
+`lexicon words with a vector : 86804 of 221742`, `13306 of 17516` for the sample, and
+`RESULT: OK`. Then:
+
+```
+build/similar index automobile
+build/search index --semantic stolen automobile
+```
+
+Expected: `auto` (0.865) as the most similar word to `automobile`, and
+`461 cases contain every word` (309 without `--semantic`).
+
+If the download is interrupted, run the command again: it continues where it stopped. After
+building an index again (Step 5 or 7), run the script again for that folder; it does not
+download again.
+
+**✅ You are now at the current level.** The next step is adding documents, the web UI and
+deployment (see Part 1).
 
 ### Everyday workflow
 
@@ -286,6 +296,8 @@ Git rules:
 | Terminal looks frozen | You clicked inside it ("Select" mode). Press `Esc`. |
 | A test or `CHECK` fails after `git pull` | Recompile (`cmake --build build`), then build the indexes again. |
 | `cannot listen on port 8080` | Another program (or an old `server`) uses the port. Stop it, or give another port: `build/server index_sample 8090`. |
+| `semantic search is off: no vectors.bin` | Run `python scripts/download_glove.py index` (Step 8). |
+| `vectors.bin: made for another lexicon` | The index was built again: run `python scripts/download_glove.py index` again (no new download). |
 
 ### Project structure
 
@@ -298,6 +310,7 @@ DSA-Project/
     download_dataset.py     downloads the dataset and builds data/cases.jsonl
     check_download.py       shows if the download is running, paused or finished
     test_one_volume.py      quick check that one volume can be downloaded
+    download_glove.py       downloads the GloVe word vectors, writes index/vectors.bin
   include/                C++ header files
     binary_io.h             helpers to write/read numbers in binary files
     docindex.h              document index
@@ -308,23 +321,25 @@ DSA-Project/
     barrels.h               barrels (inverted index split by wordID range)
     search.h                search and ranking (and autocomplete of a query)
     trie.h                  trie of all words, for autocomplete
+    semantic.h              word vectors and cosine similarity, for semantic search
   src/
     build_index.cpp         main program: builds and checks all index files
     search_main.cpp         search program: search the index from the terminal
     autocomplete_main.cpp   autocomplete program: finish typed words from the terminal
     server_main.cpp         web server: answers /api/... requests with JSON
+    similar_main.cpp        similar-words program: the words most similar to a word
     docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
-    barrels.cpp, search.cpp, trie.cpp
+    barrels.cpp, search.cpp, trie.cpp, semantic.cpp
   tests/
     test_tokenizer.cpp, test_lexicon.cpp, test_forward_index.cpp, test_inverted_index.cpp,
-    test_barrels.cpp, test_search.cpp, test_trie.cpp
+    test_barrels.cpp, test_search.cpp, test_trie.cpp, test_semantic.cpp
   third_party/
     json.hpp                nlohmann/json 3.11.3 (MIT licence)
     httplib.h               cpp-httplib 0.70.0, web server (MIT licence, httplib_LICENSE.txt)
   sample/
     sample.jsonl            first 200 cases (in Git)
-  data/                   (not in Git) downloaded zips + cases.jsonl
-  index/                  (not in Git) index files of the full dataset
+  data/                   (not in Git) downloaded zips + cases.jsonl, glove/ (GloVe vectors)
+  index/                  (not in Git) index files of the full dataset (+ vectors.bin)
   index_sample/           (not in Git) index files of the sample
   build/                  (not in Git) compiled programs
 ```
@@ -353,7 +368,8 @@ At the end it checks its own output and prints one `CHECK OK` line per part.
 
 A second program, `search`, loads these files and answers queries (section 8). A third,
 `autocomplete`, finishes the word being typed (section 9). A fourth, `server`, answers the
-same questions over HTTP for the web UI (section 10).
+same questions over HTTP for the web UI (section 10). Semantic search (section 11) adds the
+GloVe word vectors, which a Python script downloads into `vectors.bin`.
 
 ## 1. Dataset download
 
@@ -813,12 +829,13 @@ Code: `include/search.h`, `src/search.cpp`, `src/search_main.cpp`.
 **Commands:**
 
 ```
-build/test_search                          29 unit tests, must end with "29 passed, 0 failed"
+build/test_search                          45 unit tests, must end with "45 passed, 0 failed"
 build/search index negligence              one query
 build/search index                         type queries, one per line (empty line quits)
 ```
 
-(8 of the 29 tests are for autocomplete, see section 9.) The tests build a small index of 12
+(8 of the 45 tests are for autocomplete, see section 9, and 16 for semantic search, see
+section 11.) The tests build a small index of 12
 made-up cases. They check that exactly the cases with
 every word are found (also with "and", capitals, punctuation, repeated and unknown words)
 and that each ranking rule works: for every rule there are two cases that differ only in
@@ -996,6 +1013,132 @@ the index and 0.18 s for the trie, sections 8 and 9); not yet measured with the 
 
 Next: `/api/search?q=...` (ranked results as JSON) and the web page with the search box
 that shows these suggestions while typing.
+
+## 11. Semantic search
+
+**What it is:** a search that also finds cases with words **similar** to the query words.
+Example on the full dataset:
+
+```
+build/search index --semantic stolen automobile
+
+similar words added: stole (stolen 0.75) stealing (stolen 0.71) confiscated (stolen 0.71)
+                     auto (automobile 0.86) motor (automobile 0.79) automotive (automobile 0.75)
+461 cases contain every word, best 10 shown, search took 63.1 ms
+```
+
+Without `--semantic`, the same query finds 309 cases.
+
+**How it is done:**
+
+1. **Word vectors (GloVe).** The course requires the GloVe 6B 100d vectors from Stanford NLP:
+   every English word is a list of 100 numbers, learned from how the word is used in 6
+   billion words of text. Words used in the same way point in almost the same direction.
+   `scripts/download_glove.py` (Python standard library only):
+   - The zip `glove.6B.zip` (822 MB) holds 4 files; only the 100d one (134 MB packed) is
+     needed. The script reads the zip's table of contents (its last 64 KB) and downloads
+     **only the bytes of that file**, with HTTP range requests, in 4 parts at the same time.
+     It tries Stanford NLP's own copy on Hugging Face first (about 1 MB/s for us) and then
+     the Stanford GloVe page (20-50 KB/s for us, which would be about 1-2 hours). Its 100d
+     file is 861 bytes longer than Stanford's; every line we compared is identical.
+     The checksum stored in the zip is checked after unpacking.
+   - It keeps only the vectors of our lexicon words and writes `index/vectors.bin`
+     (wordID → 100 floats, plus the number of lexicon words, so a file made for another
+     index is refused).
+2. **Cosine similarity, written by us** (`include/semantic.h`, `src/semantic.cpp`):
+
+   ```
+   cosine(a, b) = (a · b) / (|a| × |b|)        1 = same direction, 0 = unrelated
+   ```
+
+   All vectors are in **one `std::vector<float>`** (row r = numbers r × 100 ... r × 100 + 99),
+   with a wordID → row table, and each vector's length `|a|` is computed **once** at loading.
+3. **`similarWords(word, k)`** compares the word with every other vector (86,803 × 100
+   multiplications) and keeps the best `k` with a **min-heap of size k**: its top is the
+   worst of the best k so far, so a word only enters if it beats the top (O(n log k), no full
+   sort).
+4. **In the search** (`SearchEngine::search(query, n, true)`, `src/search.cpp`), every query
+   word becomes a **group**: the word and up to 3 similar words with cosine ≥ 0.7.
+
+   ```
+   "stolen automobile"  ->  (stolen OR stole OR stealing OR confiscated)
+                            AND (automobile OR auto OR motor OR automotive)
+   ```
+
+   - A case must match **every group**, but any word of a group will do. Each group's lists
+     are merged into one list sorted by docID, then the groups are intersected exactly like
+     the words in section 8 (group with the fewest cases first).
+   - **Lower weight:** in BM25, a hit of an added word counts `0.5 × similarity` of a hit of
+     the typed word (each word with its own idf). So cases with the typed words come first,
+     and a closer word counts more than a farther one.
+   - Proximity and "early" use the hits of the whole group (e.g. "stolen auto" counts as the
+     two query words next to each other).
+   - Words in **more than half of all cases** (`the`, `of`, `court`, ...) are never expanded
+     and never added: they would match almost every case.
+   - A word is added only once (to the first query word that wants it).
+   - Without `--semantic`, every group is one word, and the results are exactly those of
+     section 8 (compared for 7 queries: identical output).
+   - All limits are constants at the top of `include/search.h`. The similarity limit was 0.6
+     first; on the full dataset that added words like "manslaughter" to "negligence" (0.68),
+     so it is 0.7 now.
+
+Code: `scripts/download_glove.py`, `include/semantic.h`, `src/semantic.cpp`, the semantic
+part of `src/search.cpp`, `src/similar_main.cpp`. Done by M. Aizaz Wajid.
+
+**Commands:**
+
+```
+python scripts/download_glove.py index index_sample   writes vectors.bin (Step 8)
+build/test_semantic                       24 unit tests, must end with "24 passed, 0 failed"
+build/similar index automobile            the 10 most similar words, and which ones are added
+build/search index --semantic theft       semantic search (also in the typing mode)
+```
+
+`test_semantic` checks the cosine on vectors with known angles (same direction 1, right angle
+0, opposite -1, 45° 1/√2, length does not matter), `similarWords` (order, `k`, ties, filter)
+and compares it with a **brute-force** sort for every word of 595 random vectors. It also
+checks that a missing, broken or foreign `vectors.bin` is refused. `test_search` has 16
+tests for semantic search on 10 made-up cases with made-up vectors: which words are added
+(the 3 best, not below 0.7, not common words), which cases are found, the ranking (typed word
+first, then by similarity) and that nothing changes without `vectors.bin`.
+
+**Result** (full dataset, measured):
+
+| | |
+|---|---|
+| Lexicon words with a vector | 86,804 of 221,742 (39%), but they make up **99.4%** of all word occurrences (the others are rare: names, typos, scanning errors) |
+| `vectors.bin` | 35.1 MB; 34.6 MB in memory, loaded in about 0.4 s |
+| `similarWords(word, 10)` | 26 ms on average over 1,000 words (60-75 ms the slowest) |
+| Peak memory of `search` with vectors | 121 MB ("breach of contract"), 196 MB ("the of to and in") |
+
+Similar words (`build/similar index <word>`; **bold** = added by semantic search):
+
+| Word | Most similar words (cosine) |
+|---|---|
+| automobile | **auto** 0.865, **motor** 0.793, **automotive** 0.754, automobiles 0.705, car 0.683, ... vehicle 0.659 (10th) |
+| lawyer | **attorney** 0.848, **lawyers** 0.772, judge 0.728, **attorneys** 0.720 |
+| negligence | **negligent** 0.800, misconduct 0.683, manslaughter 0.676, carelessness 0.664 |
+| theft | **robbery** 0.744, **forgery** 0.742, **burglary** 0.742, fraud 0.732, larceny 0.729 |
+| murder | **slaying** 0.828, **murders** 0.819, **rape** 0.811, kidnapping 0.795 |
+
+(`judge` is not added for `lawyer`: it is in 29,867 of 54,359 cases, more than half.)
+
+| Query | Cases found | With `--semantic` | Time | With `--semantic` |
+|---|---|---|---|---|
+| automobile | 3,953 | 6,022 | 7 ms | 37 ms |
+| theft | 1,767 | 4,033 | 2 ms | 36 ms |
+| stolen automobile | 309 | 461 | 4 ms | 58 ms |
+| lawyer negligence | 172 | 1,928 | 10 ms | 81 ms |
+| breach of contract | 3,351 | 6,621 | 153 ms | 260 ms |
+
+Most of the extra time is `similarWords` (about 26 ms per query word). Times change between
+runs and laptops.
+
+**Limits:** GloVe measures how words are **used**, not what they mean, so a closely related
+but different word can be as similar as a synonym: `murder` adds `slaying` and `murders`, but
+also `rape` (0.811, see the table). The lower weight keeps the cases with the typed word at the top,
+but such cases are found too. That is why semantic search is an option (`--semantic`), not
+the default.
 
 ## Whole build on the full dataset (measured)
 
