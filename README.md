@@ -50,7 +50,7 @@ start.
 |---|---|---|---|---|
 | A: Search + ranking | Umar Hayat Ali | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | ✅ Done (section 8) |
 | B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `autocomplete_main.cpp`, `test_trie.cpp` | ✅ Done (section 9), 0.001 ms per suggestion |
-| C: Semantic search | | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
+| C: Semantic search | M. Aizaz Wajid | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
 
 **Part B: autocomplete** is done: see section 9. The web server (section 10) already
 answers `/api/complete?q=...` with it, so the web UI can ask for suggestions on every key
