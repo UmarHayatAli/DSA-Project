@@ -41,3 +41,14 @@ size_t tokenizeCase(const nlohmann::json& c, std::vector<Token>& tokens);
 uint32_t indexCase(const nlohmann::json& c, uint64_t offset, uint32_t length, DocIndex& docs,
                    Lexicon& lex, std::vector<Token>& tokens, std::vector<uint32_t>& wordIDs,
                    ForwardDoc& record);
+
+// Longest title taken from a plain-text case (longer first lines are cut).
+const size_t MAX_TEXT_TITLE = 200;
+
+// Turn a plain-text case into a case JSON that indexCase() understands:
+//   the first non-empty line is the title (name), the rest is the opinion text.
+//   An optional line "Date: YYYY-MM-DD" right after the title sets the
+//   decision date; "Court: <name>" sets the court (e.g. "Arkansas Supreme Court").
+// It has no CAP id (0), so it is never taken for a duplicate.
+// Returns an empty object if the text has no non-empty line.
+nlohmann::json caseFromText(const std::string& text);

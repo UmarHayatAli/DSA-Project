@@ -115,6 +115,22 @@ add_executable(similar
     src/barrels.cpp
 )
 
+# add_cases: adds new cases (.jsonl / .json / .txt) to a finished index, no rebuild.
+add_executable(add_cases
+    src/add_cases_main.cpp
+    src/search.cpp
+    src/indexer.cpp
+    src/added.cpp
+    src/semantic.cpp
+    src/trie.cpp
+    src/docindex.cpp
+    src/tokenizer.cpp
+    src/lexicon.cpp
+    src/inverted_index.cpp
+    src/forward_index.cpp
+    src/barrels.cpp
+)
+
 # Unit tests.
 add_executable(test_tokenizer
     tests/test_tokenizer.cpp
@@ -203,6 +219,7 @@ add_executable(test_indexer
 # without needing extra DLL files next to it.
 if(MINGW)
     target_link_options(build_index PRIVATE -static)
+    target_link_options(add_cases PRIVATE -static)
     target_link_options(search PRIVATE -static)
     target_link_options(autocomplete PRIVATE -static)
     target_link_options(server PRIVATE -static)

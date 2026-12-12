@@ -124,6 +124,38 @@ int main() {
           neg >= wordsBefore && neg < lex2.size() && lex2.get(neg).df == 1 &&
               idOf(lex2, "green") == wordsBefore);
 
+    // ----- caseFromText (plain-text cases for add_cases) -----
+    {
+        json c = caseFromText("\n  Doe v. Roe  \r\nDate: 2024-06-30\r\ncourt: Arkansas Court of Appeals\r\n"
+                              "The appellant was negligent.\r\nReversed.\r\n");
+        check("caseFromText: first non-empty line is the title",
+              c.value("name", "") == "Doe v. Roe" && c.value("name_abbreviation", "") == "Doe v. Roe");
+        check("caseFromText: Date: and Court: lines (any capitals)",
+              c.value("decision_date", "") == "2024-06-30" &&
+                  c["court"].value("name", "") == "Arkansas Court of Appeals");
+        check("caseFromText: the rest is the opinion text",
+              c["casebody"]["opinions"][0].value("text", "") ==
+                  "The appellant was negligent.\r\nReversed.");
+        check("caseFromText: no CAP id", !c.contains("id"));
+
+        DocIndex d;
+        Lexicon l;
+        indexCase(c, 0, 0, d, l, tokens, wordIDs, record);
+        check("caseFromText: the case can be indexed (title, date, court, words)",
+              d.get(0).title == "Doe v. Roe" && d.get(0).date == 20240630 &&
+                  d.get(0).court == COURT_APPEALS && idOf(l, "negligent") != UINT32_MAX &&
+                  idOf(l, "date") == UINT32_MAX);
+
+        json plain = caseFromText("Only a title\nand one line of text");
+        check("caseFromText: without Date:/Court: lines",
+              plain.value("name", "") == "Only a title" && !plain.contains("decision_date") &&
+                  plain["casebody"]["opinions"][0].value("text", "") == "and one line of text");
+        check("caseFromText: empty or blank text gives an empty object",
+              caseFromText("").empty() && caseFromText(" \n\r\n\t").empty());
+        check("caseFromText: a very long first line is cut",
+              caseFromText(std::string(500, 'x') + "\nbody").value("name", "").size() == MAX_TEXT_TITLE);
+    }
+
     fs::remove_all(dir);
     std::cout << "\n" << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
