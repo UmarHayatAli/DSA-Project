@@ -23,28 +23,47 @@ What the script does:
             left out. The paths are those the server uses by default, so after
             unpacking in the project folder "build/server index" just works.
             A <name>.tar.gz.sha256 file holds the checksum of the package.
+    STEP 5  Check the package the way the deployment will use it: compare the
+            checksum, unpack it into an EMPTY folder (deploy/check), start
+            build/server there (index + data/cases.jsonl from the package
+            only), send real requests (health, suggest, search, semantic
+            search, a case, the web page) and measure the server's memory:
+            the peak RAM (Windows: peak working set, Linux: VmHWM) must stay
+            far below the 512 MB of Render's free plan.
 
 Usage (run from the project folder, after compiling with CMake):
     python scripts/pack_index.py               full dataset  -> deploy/caselaw-index-full.tar.gz
     python scripts/pack_index.py --cases 10000 first 10,000   -> deploy/caselaw-index-10000.tar.gz
     python scripts/pack_index.py --sample      200 cases      -> deploy/caselaw-index-sample.tar.gz
+    python scripts/pack_index.py --check FILE  only STEP 5, for a package made before
+                                               (e.g. one downloaded from the release)
 
 Only the Python standard library is used.
 """
 
 import argparse
+import ctypes
 import datetime
 import hashlib
+import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPLOY_DIR = os.path.join(PROJECT_DIR, "deploy")
 WORK_DIR = os.path.join(DEPLOY_DIR, "work")
+CHECK_DIR = os.path.join(DEPLOY_DIR, "check")
+WEB_DIR = os.path.join(PROJECT_DIR, "web")
+RENDER_FREE_RAM_MB = 512
 FULL_CASES = os.path.join(PROJECT_DIR, "data", "cases.jsonl")
 SAMPLE_CASES = os.path.join(PROJECT_DIR, "sample", "sample.jsonl")
 EXE = ".exe" if os.name == "nt" else ""
@@ -177,13 +196,180 @@ def pack(members, package_path):
     return digest, time.time() - start
 
 
+# ---------------------------------------------------------------
+# STEP 5: check the package with the real server
+# ---------------------------------------------------------------
+
+def peak_memory(pid):
+    """(peak RAM, RAM now) of a running process, in bytes; None if not available."""
+    if os.name == "nt":
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                        ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                        ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        handle = kernel32.OpenProcess(0x1000 | 0x0010, False, pid)   # query + read
+        if not handle:
+            return None
+        counters = Counters()
+        counters.cb = ctypes.sizeof(Counters)
+        ok = psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+        kernel32.CloseHandle(handle)
+        return (counters.PeakWorkingSetSize, counters.WorkingSetSize) if ok else None
+    try:
+        values = {}
+        with open("/proc/%d/status" % pid) as f:
+            for line in f:
+                key, _, rest = line.partition(":")
+                if key in ("VmHWM", "VmRSS"):
+                    values[key] = int(rest.split()[0]) * 1024
+        return values["VmHWM"], values["VmRSS"]
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def get(port, path):
+    """(status, JSON or text, milliseconds) of GET http://127.0.0.1:port/path."""
+    start = time.time()
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d%s" % (port, path), timeout=60) as r:
+            status, body = r.status, r.read()
+    except urllib.error.HTTPError as error:
+        status, body = error.code, error.read()
+    ms = (time.time() - start) * 1000
+    try:
+        return status, json.loads(body), ms
+    except ValueError:
+        return status, body.decode("utf-8", "replace"), ms
+
+
+def check_package(package_path):
+    start = time.time()
+    # 1. Checksum.
+    with open(package_path + ".sha256", encoding="ascii") as f:
+        expected = f.read().split()[0]
+    if sha256_of(package_path) != expected:
+        sys.exit("ERROR: the checksum of %s is wrong" % package_path)
+    print("  checksum OK")
+
+    # 2. Unpack into an empty folder (only "data" members: no links, no paths outside).
+    shutil.rmtree(CHECK_DIR, ignore_errors=True)
+    os.makedirs(CHECK_DIR)
+    with tarfile.open(package_path, "r:gz") as tar:
+        names = tar.getnames()
+        if hasattr(tarfile, "data_filter"):
+            tar.extractall(CHECK_DIR, filter="data")
+        else:
+            tar.extractall(CHECK_DIR)
+    print("  unpacked %d files into %s (%.0f s)"
+          % (len(names), os.path.relpath(CHECK_DIR, PROJECT_DIR), time.time() - start))
+    with open(os.path.join(CHECK_DIR, "index", "PACKAGE.txt"), encoding="utf-8") as f:
+        cases_expected = int(f.read().split("cases       :")[1].split()[0])
+
+    # 3. Start the server there, as the Docker image will: build/server index <port>.
+    port = free_port()
+    server = subprocess.Popen([program("server"), "index", str(port), "data/cases.jsonl", WEB_DIR],
+                              cwd=CHECK_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, bufsize=1)
+    output, ready = [], threading.Event()
+
+    def read_output():
+        for line in server.stdout:
+            output.append(line.rstrip())
+            if "listening on" in line:
+                ready.set()
+    threading.Thread(target=read_output, daemon=True).start()
+    try:
+        if not ready.wait(300) or server.poll() is not None:
+            print("\n".join(output[-20:]))
+            sys.exit("ERROR: the server did not start from the package")
+        for line in output:
+            if line.startswith("loaded"):
+                print("  server: " + line)
+        after_load = peak_memory(server.pid)
+
+        # 4. Real requests.
+        q = urllib.parse.quote
+        requests = [
+            ("health", "/api/health", lambda j: j.get("status") == "ok" and j.get("cases") == cases_expected,
+             lambda j: "%d cases, %d words" % (j["cases"], j["words"])),
+            ("stats", "/api/stats", lambda j: j.get("semantic") is True,
+             lambda j: "years %s-%s, semantic %s" % (j["firstYear"], j["lastYear"], j["semantic"])),
+            ("suggest", "/api/suggest?q=negl", lambda j: len(j.get("suggestions", [])) > 0,
+             lambda j: ", ".join(s["word"] for s in j["suggestions"][:3]) + ", ..."),
+            ("search", "/api/search?q=negligence", lambda j: j.get("total", 0) > 0,
+             lambda j: "%d cases, server %.1f ms" % (j["total"], j["ms"])),
+            ("semantic", "/api/search?q=%s&semantic=1" % q("negligence"),
+             lambda j: j.get("semantic") is True and len(j.get("added", [])) > 0,
+             lambda j: "%d cases, added %s, server %.1f ms"
+             % (j["total"], " ".join(a["word"] for a in j["added"]), j["ms"])),
+            ("common words", "/api/search?q=%s" % q("the of to and in"), lambda j: j.get("total", 0) > 0,
+             lambda j: "%d cases, server %.1f ms" % (j["total"], j["ms"])),
+            ("case", "/api/case/0", lambda j: bool(j.get("title")) and bool(j.get("opinions")),
+             lambda j: j["title"]),
+            ("web page", "/", lambda t: isinstance(t, str) and "<html" in t.lower(),
+             lambda t: "%d bytes of HTML" % len(t)),
+        ]
+        failed = 0
+        print("  %-13s %-6s %9s  %s" % ("request", "status", "time", "answer"))
+        for name, path, good, show in requests:
+            status, body, ms = get(port, path)
+            ok = status == 200 and good(body)
+            failed += not ok
+            print("  %-13s %-6s %7.0f ms  %s%s" % (name, status, ms, show(body) if ok else str(body)[:80],
+                                                  "" if ok else "   <- FAILED"))
+        memory = peak_memory(server.pid)
+    finally:
+        server.terminate()
+        try:
+            server.wait(10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+    shutil.rmtree(CHECK_DIR, ignore_errors=True)
+    if memory:
+        print("  server memory  : %s after loading, peak %s after the requests "
+              "(Render free plan: %d MB)" % (mb(after_load[0]) if after_load else "?",
+                                             mb(memory[0]), RENDER_FREE_RAM_MB))
+    if failed:
+        sys.exit("ERROR: %d request(s) failed" % failed)
+    if memory and memory[0] > RENDER_FREE_RAM_MB * 1e6 * 0.8:
+        sys.exit("ERROR: the server needs more than 80%% of %d MB" % RENDER_FREE_RAM_MB)
+    print("  check OK (%.0f s)" % (time.time() - start))
+    return memory
+
+
 def main():
     parser = argparse.ArgumentParser(description="Make the index package for deployment.")
     parser.add_argument("--cases", type=int, default=0, help="only the first N cases")
     parser.add_argument("--sample", action="store_true", help="the 200-case sample")
+    parser.add_argument("--no-check", action="store_true", help="skip STEP 5")
+    parser.add_argument("--check", metavar="FILE", help="only check a package made before")
     args = parser.parse_args()
     if args.cases < 0:
         sys.exit("ERROR: --cases must be positive")
+    if args.check:
+        print("STEP 5  checking %s with the server" % args.check)
+        check_package(os.path.abspath(args.check))
+        print("RESULT: OK")
+        return
 
     shutil.rmtree(WORK_DIR, ignore_errors=True)
     os.makedirs(WORK_DIR)
@@ -218,6 +404,11 @@ def main():
     print("  left out         : %s (forward/inverted index and .txt, only for building)"
           % mb(left_out))
     print("  sha256           : %s" % digest)
+
+    if not args.no_check:
+        print()
+        print("STEP 5  checking the package with the server")
+        check_package(package_path)
     print("RESULT: OK")
 
 
