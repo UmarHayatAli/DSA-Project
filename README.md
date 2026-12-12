@@ -31,29 +31,28 @@ This README has three parts:
 | Inverted index | word → the cases that contain it, with positions |
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
+| Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
 
-**Part 1 (lexicon, forward index, inverted index), the barrels and search are complete** and
-tested on the full dataset: 6 test programs pass and all 5 index checks print `CHECK OK`.
+**Part 1 (lexicon, forward index, inverted index), the barrels, search and autocomplete are
+complete** and tested on the full dataset: 7 test programs pass and all 5 index checks print
+`CHECK OK`.
 
 Each part is explained in [Part 3](#part-3-the-work-done-explained).
 
-### Next step ⏳ Autocomplete and semantic search (deadline: 16 Dec)
+### Next step ⏳ Semantic search (deadline: 16 Dec)
 
-Search and ranking (Part A) are done. The other two parts only use finished code and do not
-depend on each other, so **both can be done at the same time**, one part per member, each on
-their own branch. Write your name in the table when you start.
+Search and ranking (Part A) and autocomplete (Part B) are done. Semantic search (Part C) is
+the last part of this step; it only uses finished code. Write your name in the table when you
+start.
 
 | Part | Member | What to build | Files | Done when |
 |---|---|---|---|---|
 | A: Search + ranking | Umar Hayat Ali | One-word and multi-word search, ranked results | `search.h`, `search.cpp`, `search_main.cpp`, `test_search.cpp` | ✅ Done (section 8) |
-| B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `test_trie.cpp` | Suggestions in under 100 ms |
+| B: Autocomplete | M. Aizaz Wajid | Trie of all lexicon words, most frequent first | `trie.h`, `trie.cpp`, `autocomplete_main.cpp`, `test_trie.cpp` | ✅ Done (section 9), 0.001 ms per suggestion |
 | C: Semantic search | | GloVe word vectors, our own cosine similarity, similar words added to a query | `scripts/download_glove.py`, `semantic.h`, `semantic.cpp`, `test_semantic.cpp` | e.g. "automobile" also suggests "car", "vehicle" |
 
-**Part B: autocomplete.** Put every word of the lexicon into a trie (one node per letter).
-`suggest(prefix, k)` returns up to `k` words that start with `prefix`, the most frequent
-(highest df) first. To make it fast, each node can keep its best few words, computed once
-after building. 221,742 words give about a million nodes, so keep nodes small (e.g. all
-nodes in one `std::vector`, children as (letter, index) pairs).
+**Part B: autocomplete** is done: see section 9. The web UI (16 Dec) can call
+`SearchEngine::complete(typed)` on every key press.
 
 **Part C: semantic search.** The course requires the GloVe 6B 100d vectors and our own
 cosine similarity (no LLMs, no ML libraries).
@@ -159,7 +158,7 @@ cmake --build build               (again after every code change or git pull)
 ctest --test-dir build
 ```
 
-Expected: no errors, and `100% tests passed out of 6`.
+Expected: no errors, and `100% tests passed out of 7`.
 
 ### Step 5: Build the indexes on the 200-case sample (under 1 second)
 
@@ -190,6 +189,15 @@ build/search index_sample negligence
 Expected: `13 cases contain every word`, then the 10 best cases (title, citation, date,
 court, score). Run `build/search index_sample` without a query to type several queries
 (an empty line quits).
+
+Then try autocomplete on the sample:
+
+```
+build/autocomplete index_sample negl
+```
+
+Expected: `7 suggestions`, starting with `neglect  (in 28 cases)`. Run
+`build/autocomplete index_sample` without text to type several (an empty line quits).
 
 **For writing and testing code, the sample is enough.** The full dataset is only needed for
 final testing and for measuring speed and memory.
@@ -224,10 +232,10 @@ build/build_index data/cases.jsonl index
 Expected: `cases indexed : 54359`, `distinct words : 221742`, `hits stored : 104633367`
 (printed for the forward and the inverted index), `barrels : 20 (target 32 MB each)`, and
 five lines starting with `CHECK OK`. Then `build/search index negligence` must print
-`6635 cases contain every word`.
+`6635 cases contain every word`, and `build/autocomplete index neg` must print
+`negligence  (in 6635 cases)` first.
 
-**✅ You are now at the current level.** The next step is autocomplete and semantic search
-(see Part 1).
+**✅ You are now at the current level.** The next step is semantic search (see Part 1).
 
 ### Everyday workflow
 
@@ -278,15 +286,17 @@ DSA-Project/
     forward_index.h         forward index
     inverted_index.h        inverted index
     barrels.h               barrels (inverted index split by wordID range)
-    search.h                search and ranking
+    search.h                search and ranking (and autocomplete of a query)
+    trie.h                  trie of all words, for autocomplete
   src/
     build_index.cpp         main program: builds and checks all index files
     search_main.cpp         search program: search the index from the terminal
+    autocomplete_main.cpp   autocomplete program: finish typed words from the terminal
     docindex.cpp, tokenizer.cpp, lexicon.cpp, forward_index.cpp, inverted_index.cpp,
-    barrels.cpp, search.cpp
+    barrels.cpp, search.cpp, trie.cpp
   tests/
     test_tokenizer.cpp, test_lexicon.cpp, test_forward_index.cpp, test_inverted_index.cpp,
-    test_barrels.cpp, test_search.cpp
+    test_barrels.cpp, test_search.cpp, test_trie.cpp
   third_party/
     json.hpp                nlohmann/json 3.11.3 (MIT licence)
   sample/
@@ -319,7 +329,8 @@ after the last case:
 At the end it checks its own output and prints one `CHECK OK` line per part.
 `.bin` files are used by the program; `.txt` files show the same data as readable text.
 
-A second program, `search`, loads these files and answers queries (section 8).
+A second program, `search`, loads these files and answers queries (section 8). A third,
+`autocomplete`, finishes the word being typed (section 9).
 
 ## 1. Dataset download
 
@@ -779,12 +790,13 @@ Code: `include/search.h`, `src/search.cpp`, `src/search_main.cpp`.
 **Commands:**
 
 ```
-build/test_search                          21 unit tests, must end with "21 passed, 0 failed"
+build/test_search                          29 unit tests, must end with "29 passed, 0 failed"
 build/search index negligence              one query
 build/search index                         type queries, one per line (empty line quits)
 ```
 
-The tests build a small index of 12 made-up cases. They check that exactly the cases with
+(8 of the 29 tests are for autocomplete, see section 9.) The tests build a small index of 12
+made-up cases. They check that exactly the cases with
 every word are found (also with "and", capitals, punctuation, repeated and unknown words)
 and that each ranking rule works: for every rule there are two cases that differ only in
 that rule, and the one that must win has the higher docID (so a tie would fail the test).
@@ -800,6 +812,93 @@ Switching off any one rule (setting its weight to 0) makes its test fail.
 | the of to and in (the 5 most common words) | 54,119 | 405 ms | 1.5 s |
 
 Loading the index at the start takes about 0.1 s. Times change by a few ms between runs.
+
+## 9. Autocomplete
+
+**What it is:** suggests how to finish the word being typed, the most frequent words first.
+Only the **last** word is completed; the text before it stays as typed. Example on the full
+dataset:
+
+```
+build/autocomplete index Neg
+
+10 suggestions in 0.030 ms
+   1. negligence  (in 6635 cases)
+   2. negligent  (in 3751 cases)
+   3. neglect  (in 1852 cases)
+   ...
+```
+
+```
+build/autocomplete index breach of contr  ->  breach of contract, breach of contrary,
+                                              breach of control, breach of controversy, ...
+```
+
+**How it is done:** a **trie** (prefix tree) of all 221,742 lexicon words. Each node is one
+letter; the path from the root spells a prefix, and the node where a word ends stores its
+wordID:
+
+```
+root ─ n ─ e ─┬ g ─ l ─ i ─ g ─ e ─ n ─┬ c ─ e     "negligence"
+              │                        └ t         "negligent"
+              └ w                                  "new"
+```
+
+- **Small nodes:** all nodes are in **one `std::vector`** and point to each other by index
+  (4 bytes instead of an 8-byte pointer). A node keeps only its **first child** and its
+  **next sibling**, so the children of a node are a short linked list (at most 36: a-z and
+  0-9, the only characters the tokenizer keeps). One node is 20 bytes.
+- **Building in one pass:** the words are sorted alphabetically first. Then each word shares
+  its prefix with the one before, so the child needed is always the **last child added** or
+  a new one: every word is inserted in O(length) with no searching. The nodes come out in
+  depth-first order (a child always has a higher index than its parent).
+- **Best words per node:** every node keeps its 10 best words (highest df, then highest cf,
+  then alphabetical), computed **once** after building. The nodes are visited from the last
+  to the first, so every child is done before its parent, and a node's best words are the
+  best of its own word and its children's best 10. All these lists are stored one after
+  another in one more vector.
+- **A suggestion** only spells the prefix (O(prefix length × 36) steps) and copies that
+  node's list. It never looks at the thousands of words below the node, so "t" (the prefix
+  of 10,620 words) is as fast as "negligen". Asking for more than 10 words walks the whole
+  subtree instead.
+- `SearchEngine::open()` builds the trie from the lexicon it already loads (no new index
+  file), and `SearchEngine::complete(typed, k)` finds the last word of `typed` (the letters
+  and digits at its end, like the tokenizer), suggests for it, and puts the text before it
+  back. Nothing is suggested after a space or punctuation, so the user finished that word.
+
+Code: `include/trie.h`, `src/trie.cpp`, `complete()` in `src/search.cpp`,
+`src/autocomplete_main.cpp`. Done by M. Aizaz Wajid.
+
+**Commands:**
+
+```
+build/test_trie                         24 unit tests, must end with "24 passed, 0 failed"
+build/autocomplete index neg            complete one text
+build/autocomplete index                type text, one line at a time (empty line quits)
+build/autocomplete index --bench        time a suggestion for every prefix (1-5 letters) of every word
+```
+
+`test_trie` checks the trie (every word found, prefixes that are not words not found, shared
+prefixes share nodes: an exact node count) and the order of suggestions (df, then cf, `k`,
+capitals, empty prefix, unknown prefix). Then it builds a trie of 3,000 generated words with
+many shared prefixes and compares `suggest()` with a **brute-force** answer (look at every
+word, sort) for every prefix and `k` = 1, 3, 10, 11, 50, 5000: 33,678 comparisons, all equal.
+`test_search` has 8 more tests for `complete()` on its 12 cases (last word only, text before
+it kept, capitals, nothing after a space or punctuation).
+
+**Result** (full dataset, measured):
+
+| | |
+|---|---|
+| Words in the trie | 221,742 |
+| Nodes | 538,356 (2.4 per word: shared prefixes) |
+| Memory | 13.6 MB (10.3 MB nodes + 3.3 MB best-word lists) |
+| Build time | about 0.18 s, once when the engine starts |
+| Prefixes timed (`--bench`) | 157,149: every prefix of 1-5 letters of every word |
+| Time per suggestion | 0.001 ms on average, slowest 0.2-2 ms (course target: under 100 ms) |
+
+Times change between runs; the slowest single call is usually the laptop pausing the program,
+not the trie (all 157,149 suggestions together take about 0.15-0.2 s).
 
 ## Whole build on the full dataset (measured)
 
