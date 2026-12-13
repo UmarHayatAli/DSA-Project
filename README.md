@@ -34,9 +34,9 @@ This README has three parts:
 | Barrels | The inverted index cut into 20 files of about 32 MB, each holding a range of wordIDs |
 | Search + ranking | Finds the cases that contain every query word and ranks them (`build/search`) |
 | Autocomplete | Trie of all 221,742 words: finishes the word being typed, most frequent first (`build/autocomplete`) |
-| Web server + web UI | `build/server` loads the index once, serves the web page (`web/`) and answers `/api/search`, `/api/suggest`, `/api/case`, `/api/stats` as JSON: search, autocomplete, similar words and reading cases in the browser |
+| Web server + web UI | `build/server` loads the index once, serves the web page (`web/`) and answers `/api/search`, `/api/suggest`, `/api/case`, `/api/stats` as JSON: search, autocomplete, similar words, reading cases and adding cases in the browser |
 | Semantic search | GloVe word vectors and our own cosine similarity: a query also finds similar words (`build/search --semantic`, `build/similar`) |
-| Adding documents | New cases (`.jsonl`, `.json` or plain `.txt`) are added to a finished index without rebuilding it and can be searched at once (`build/add_cases`) |
+| Adding documents | New cases (`.jsonl`, `.json` or plain `.txt`) are added to a finished index without rebuilding it and can be searched at once (`build/add_cases`, or **Add a case** on the web page) |
 
 **Part 1 (lexicon, forward index, inverted index), the barrels, search, autocomplete,
 semantic search and the web UI are complete** and tested on the full dataset: 8 test programs pass and all 5
@@ -65,9 +65,9 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
-| 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. Left (web page, optional): a form that sends a case to `/api/add` | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
+| 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. The web page has an **Add a case** form | Indexed in under 1 minute, search keeps working | Tahreem Zafar, web form: Umar Hayat Ali |
 | 2 | **Deployment** | ✅ **The site is online (section 14): [live site](https://caselaw-search-production.up.railway.app)**, on Railway instead of Render, because Render asked for a bank card. **Left:** Tahreem's online checks, and asking the teacher if Railway is accepted. **Index package ✅ done (section 13):** the full index as one 568 MB package in the GitHub Release `index-v1` (12 parts of 50 MB, joined by one `curl` command); the server needs 207 MB RAM with it at most (Render free plan: 512 MB) | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
-| 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
+| 3 | **Similar-words switch in the web page** | ✅ Done (section 10): the **Include similar words** switch on the home and results pages; the added words are shown | Semantic search usable from the UI | Umar Hayat Ali |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
 
 **Every part:** write your name in the table when you start, `git switch main`, `git pull`,
@@ -1090,12 +1090,20 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
   shown if its CAP id matches the document index, so a wrong `cases.jsonl` cannot show the
   wrong case. Without `cases.jsonl` search still works, only snippets and full cases are off.
 - **The web page** (`web/index.html`, `web/assets/`) is plain HTML, CSS and JavaScript, no
-  framework. It has three views with addresses that can be shared and work with the back
-  button: home (`#/`), results (`#/search?q=...`) and the case reader (`#/case/ID?q=...`).
+  framework. It has four views with addresses that can be shared and work with the back
+  button: home (`#/`), results (`#/search?q=...`), the case reader (`#/case/ID?q=...`) and
+  adding a case (`#/add`).
   - Home: the search box with autocomplete (keys ↑ ↓ Enter Esc), example queries, the
     numbers of the index.
   - Results: one line with the match count, time and page, result cards with a snippet, the
     citation, date and court, and how well the case matches compared with the best result.
+  - **Include similar words** (home and results): a switch that sends `semantic=1`. The results
+    say which words were added, e.g. "Also searched: stole, stealing for stolen", and the added
+    words are highlighted too. `stolen automobile`: 309 cases without, 461 with it. The switch
+    is hidden if the server has no `vectors.bin`.
+  - **Add a case:** a form (name, court, date, citation, text) that sends the case to
+    `POST /api/add` and then links to the new case. On the live site it asks for the access
+    key (`ADD_TOKEN`); on your own computer no key is needed.
   - Case reader: the case typeset like a law report, with citation, date, court and how often it is cited (PageRank),
     long head matter folded, the query words highlighted and a "next / previous match" button.
   - If the server cannot be reached (e.g. `index.html` opened as a file), the page uses
@@ -1382,9 +1390,9 @@ index again, a second batch continues the docIDs, semantic search still works, a
 | `zebra.txt` (plain text) | 1 | 26 ms | 43 ms |
 | all 200 sample cases again, with new CAP ids (4.4 MB) | 200 | 442 ms | 460 ms |
 
-The course limit is 1 minute. Not yet measured on the full dataset: there, saving the bigger
-lexicon (221,742 words) and document index (54,359 cases) is added to every run, and opening
-the index takes about 0.5 s (sections 8, 9 and 11).
+The course limit is 1 minute. On the **full dataset** one case takes about 0.25 s to add
+(0.6 s with opening the index): every run also saves the bigger lexicon (221,742 words) and
+document index (54,359 cases).
 
 ### Adding through the web server
 
@@ -1424,9 +1432,9 @@ Measured on the sample (with `curl` on the same laptop):
 
 Code: `/api/add` and `readCase` in `src/server_main.cpp`. Done by Tahreem Zafar.
 
-**Not done yet (web page):** a form that sends a case to `/api/add`. Note for deployment: on
-Render's free plan the disk is reset when the server restarts, so cases added there are lost
-unless the index is on a persistent disk.
+**On the web page:** **Add a case** (top right) is a form for the same `/api/add` (section 10).
+Note for the live site: its disk is reset when the server restarts or is built again, so cases
+added there are lost then.
 
 ## 13. Deployment: the index package
 
