@@ -30,11 +30,17 @@ What the script does:
             search, a case, the web page) and measure the server's memory:
             the peak RAM (Windows: peak working set, Linux: VmHWM) must stay
             far below the 512 MB of Render's free plan.
-    STEP 6  (only with --upload TAG) Upload the package and its .sha256 to the
-            GitHub Release TAG of this repository (made if it does not exist;
-            an older file with the same name is replaced). The Docker build
-            then downloads it from
-            https://github.com/<owner>/<repo>/releases/download/TAG/<name>.tar.gz
+    STEP 6  (only with --upload TAG) Upload the package to the GitHub Release
+            TAG of this repository (made if it does not exist), in PARTS of
+            50 MB: <name>.tar.gz.000, .001, ... and <name>.tar.gz.sha256 (the
+            checksum of the whole package). GitHub cannot continue a broken
+            upload, and 568 MB take about 30 minutes on a slow line, so: a
+            part that GitHub already has (same size and SHA-256) is skipped,
+            and running the script again after an interruption only uploads
+            the missing parts. The Docker build joins them again with
+                curl -fL "https://github.com/<owner>/<repo>/releases/download/
+                          TAG/<name>.tar.gz.[000-0NN]" > <name>.tar.gz
+            (the script prints the exact command) and compares the checksum.
             Needs a GitHub token with write access to the repository, in the
             GITHUB_TOKEN environment variable (or a logged-in "gh" program).
 
@@ -416,85 +422,156 @@ def api(method, url, token, data=None):
             return error.code, raw.decode("utf-8", "replace")
 
 
-class UploadProgress:
-    """A file that prints how much of it was read (sent)."""
+PART_BYTES = 50 * 1000 * 1000      # upload in parts of 50 MB (about 2.5 min each at 0.33 MB/s)
 
-    def __init__(self, path):
+
+class UploadProgress:
+    """Bytes offset ... offset + length - 1 of a file, printing how much was read (sent)."""
+
+    def __init__(self, path, offset, length):
         self.file = open(path, "rb")
-        self.size = os.path.getsize(path)
+        self.file.seek(offset)
+        self.size = self.left = length
         self.done, self.next_report, self.start = 0, 0, time.time()
 
     def read(self, n=-1):
-        block = self.file.read(1 << 20 if n is None or n < 0 else n)
+        n = 1 << 20 if n is None or n < 0 else n
+        block = self.file.read(min(n, self.left))
+        self.left -= len(block)
         self.done += len(block)
-        if self.size and self.done * 100 // self.size >= self.next_report:
+        if self.size >= 1e6 and self.done * 100 // self.size >= self.next_report and self.done:
             speed = self.done / 1e6 / max(time.time() - self.start, 0.001)
-            print("    %3d%%  %s of %s  (%.2f MB/s)" % (self.done * 100 // self.size, mb(self.done),
-                                                     mb(self.size), speed), flush=True)
-            self.next_report = self.done * 100 // self.size + 10
+            print("      %3d%%  %s of %s  (%.2f MB/s)" % (self.done * 100 // self.size, mb(self.done),
+                                                       mb(self.size), speed), flush=True)
+            self.next_report = self.done * 100 // self.size + 25
         return block
 
     def close(self):
         self.file.close()
 
 
-def upload_asset(release, path, token):
-    name = os.path.basename(path)
-    for asset in release.get("assets", []):            # replace an older file of the same name
-        if asset["name"] == name:
-            api("DELETE", asset["url"], token)
+def slice_sha256(path, offset, length):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        f.seek(offset)
+        while length > 0:
+            block = f.read(min(8 * 1024 * 1024, length))
+            if not block:
+                break
+            digest.update(block)
+            length -= len(block)
+    return digest.hexdigest()
+
+
+def release_assets(release_url, token):
+    status, release = api("GET", release_url, token)
+    if status != 200:
+        sys.exit("ERROR: GitHub answered %d: %s" % (status, str(release)[:300]))
+    return release, {a["name"]: a for a in release.get("assets", [])}
+
+
+def asset_matches(asset, size, digest):
+    """True if GitHub already has this part completely (digest is checked when GitHub gives it)."""
+    if asset.get("state") not in (None, "uploaded") or asset.get("size") != size:
+        return False
+    given = asset.get("digest") or ""
+    return not given or given == "sha256:" + digest
+
+
+def upload_part(release, name, path, offset, length, token):
     url = release["upload_url"].split("{")[0] + "?name=" + urllib.parse.quote(name)
-    content_type = "application/gzip" if name.endswith(".gz") else "text/plain"
+    content_type = "text/plain" if name.endswith(".sha256") else "application/octet-stream"
     for attempt in range(1, 4):
-        body = UploadProgress(path)
+        body = UploadProgress(path, offset, length)
         request = urllib.request.Request(url, data=body, method="POST", headers={
             "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
             "User-Agent": "caselaw-pack-index", "Content-Type": content_type,
-            "Content-Length": str(body.size)})
+            "Content-Length": str(length)})
         try:
             with urllib.request.urlopen(request, timeout=300) as response:
-                return json.loads(response.read())["browser_download_url"]
+                return json.loads(response.read())
         except (urllib.error.URLError, OSError) as error:
-            print("  attempt %d: %s" % (attempt, error))
+            print("    attempt %d: %s" % (attempt, error))
             # A broken upload can leave a half asset behind: remove it before trying again.
-            status, fresh = api("GET", release["url"], token)
-            if status == 200:
-                release = fresh
-                for asset in release.get("assets", []):
-                    if asset["name"] == name:
-                        api("DELETE", asset["url"], token)
+            release, assets = release_assets(release["url"], token)
+            if name in assets:
+                api("DELETE", assets[name]["url"], token)
             time.sleep(5)
         finally:
             body.close()
-    sys.exit("ERROR: could not upload %s" % name)
+    sys.exit("ERROR: could not upload %s; run the same command again to continue" % name)
 
 
 def upload(package_path, tag):
     owner, repo = github_repo()
     token = github_token()
     base = "%s/repos/%s/%s" % (API, owner, repo)
-    with tarfile.open(package_path, "r:gz") as tar:
-        note = tar.extractfile("index/PACKAGE.txt").read().decode("utf-8")
+    name = os.path.basename(package_path)
+    size = os.path.getsize(package_path)
     with open(package_path + ".sha256", encoding="ascii") as f:
         digest_line = f.read().strip()
 
+    # The parts: name.000, name.001, ... of at most PART_BYTES each.
+    count = max(1, (size + PART_BYTES - 1) // PART_BYTES)
+    parts = [("%s.%03d" % (name, i), i * PART_BYTES, min(PART_BYTES, size - i * PART_BYTES))
+             for i in range(count)]
+    download_base = "https://github.com/%s/%s/releases/download/%s" % (owner, repo, tag)
+    join = 'curl -fL "%s/%s.[000-%03d]" > %s' % (download_base, name, count - 1, name)
+
     status, release = api("GET", "%s/releases/tags/%s" % (base, urllib.parse.quote(tag)), token)
     if status == 404:
-        body = ("Index package for deployment, made by `scripts/pack_index.py`.\n\n```\n%s```\n\n"
-                "SHA-256: `%s`\n\nIn the project folder: download, compare the checksum, then\n"
-                "`tar -xzf <file>` gives `index/` and `data/cases.jsonl`; start with `build/server index`."
-                % (note, digest_line))
         status, release = api("POST", base + "/releases", token,
-                              {"tag_name": tag, "name": "Index package " + tag, "body": body})
+                              {"tag_name": tag, "name": "Index package " + tag, "body": "uploading"})
     if status not in (200, 201):
         sys.exit("ERROR: GitHub answered %d: %s" % (status, str(release)[:300]))
-    print("  release %s of %s/%s" % (tag, owner, repo))
-    urls = []
-    for path in (package_path, package_path + ".sha256"):
-        print("  uploading %s (%s)" % (os.path.basename(path), mb(os.path.getsize(path))))
-        urls.append(upload_asset(release, path, token))
-    for url in urls:
-        print("  download: %s" % url)
+    print("  release %s of %s/%s: %s in %d parts of at most %s"
+          % (tag, owner, repo, mb(size), count, mb(PART_BYTES)))
+    release, assets = release_assets(release["url"], token)
+
+    # Files of an older package under this name that are not part of this one.
+    wanted = {p[0] for p in parts} | {name + ".sha256"}
+    for old_name, asset in assets.items():
+        if old_name.startswith(name) and old_name not in wanted:
+            print("  removing old %s" % old_name)
+            api("DELETE", asset["url"], token)
+
+    start = time.time()
+    uploaded = 0
+    for part_name, offset, length in parts:
+        digest = slice_sha256(package_path, offset, length)
+        asset = assets.get(part_name)
+        if asset and asset_matches(asset, length, digest):
+            print("  %s: already on GitHub, skipped" % part_name)
+            continue
+        if asset:                                       # half uploaded or different: replace it
+            api("DELETE", asset["url"], token)
+        print("  %s: uploading %s" % (part_name, mb(length)))
+        result = upload_part(release, part_name, package_path, offset, length, token)
+        if not asset_matches(result, length, digest):
+            sys.exit("ERROR: GitHub has %s with another size or checksum; run again" % part_name)
+        uploaded += length
+
+    # The checksum of the whole package (small: always uploaded again).
+    release, assets = release_assets(release["url"], token)
+    if name + ".sha256" in assets:
+        api("DELETE", assets[name + ".sha256"]["url"], token)
+    upload_part(release, name + ".sha256", package_path + ".sha256", 0,
+                os.path.getsize(package_path + ".sha256"), token)
+
+    with tarfile.open(package_path, "r:gz") as tar:
+        note = tar.extractfile("index/PACKAGE.txt").read().decode("utf-8")
+    body = ("Index package for deployment, made by `scripts/pack_index.py`.\n\n```\n%s```\n\n"
+            "The package `%s` (%s) is uploaded in %d parts. Join them and check the checksum "
+            "(Linux, in the project folder):\n\n```\n%s\necho \"%s\" | sha256sum -c -\n"
+            "tar -xzf %s\n```\n\nThis gives `index/` and `data/cases.jsonl`; start the server "
+            "with `build/server index`." % (note, name, mb(size), count, join, digest_line, name))
+    api("PATCH", release["url"], token, {"body": body})
+
+    print("  uploaded %s in %.0f min; all %d parts are on GitHub"
+          % (mb(uploaded), (time.time() - start) / 60, count))
+    print("  download and join:")
+    print("    " + join)
+    print("    sha256: " + digest_line.split()[0])
 
 
 def main():
@@ -502,17 +579,22 @@ def main():
     parser.add_argument("--cases", type=int, default=0, help="only the first N cases")
     parser.add_argument("--sample", action="store_true", help="the 200-case sample")
     parser.add_argument("--no-check", action="store_true", help="skip STEP 5")
-    parser.add_argument("--check", metavar="FILE", help="only check a package made before")
+    parser.add_argument("--check", metavar="FILE",
+                        help="use a package made before: check it (and upload it with --upload)")
     parser.add_argument("--upload", metavar="TAG", help="upload to the GitHub Release TAG")
+    parser.add_argument("--part-mb", type=int, default=50, help=argparse.SUPPRESS)  # for tests
     args = parser.parse_args()
-    if args.cases < 0:
-        sys.exit("ERROR: --cases must be positive")
+    if args.cases < 0 or args.part_mb < 1:
+        sys.exit("ERROR: --cases and --part-mb must be positive")
+    global PART_BYTES
+    PART_BYTES = args.part_mb * 1000 * 1000
     if args.upload:
         github_repo()
         github_token()          # stop now, not after building, if there is no token
     if args.check:
-        print("STEP 5  checking %s with the server" % args.check)
-        check_package(os.path.abspath(args.check))
+        if not args.no_check:           # --check FILE --no-check --upload TAG: only upload
+            print("STEP 5  checking %s with the server" % args.check)
+            check_package(os.path.abspath(args.check))
         if args.upload:
             print("STEP 6  uploading to GitHub")
             upload(os.path.abspath(args.check), args.upload)
