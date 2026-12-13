@@ -64,7 +64,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
 | 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. Left (web page, optional): a form that sends a case to `/api/add` | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
-| 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a page on Render. **Index package ✅ done (section 13):** the full index as one 568 MB package in the GitHub Release `index-v1` (12 parts of 50 MB, joined by one `curl` command); the server needs 207 MB RAM with it at most (Render free plan: 512 MB) | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
+| 2 | **Deployment** | **Docker image ✅ done (section 14):** `Dockerfile` and `render.yaml`, tested on a laptop with Render's limits. **Left:** create the service on Render, then the online checks. **Index package ✅ done (section 13):** the full index as one 568 MB package in the GitHub Release `index-v1` (12 parts of 50 MB, joined by one `curl` command); the server needs 207 MB RAM with it at most (Render free plan: 512 MB) | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
 
@@ -80,7 +80,7 @@ Viva: **18 Dec**.
 | Member | Part | Why | Done when |
 |---|---|---|---|
 | **M. Aizaz Wajid** | **Index for deployment.** A script that builds the chosen index (full or a subset) together with `vectors.bin`, packs it, and uploads it somewhere the build can download it (e.g. a GitHub Release). Measures its size and the server's memory with it. | Wrote `download_dataset.py`, `download_glove.py` and semantic search | ✅ Done (section 13): `python scripts/pack_index.py` makes, checks and (with `--upload`) uploads the package; 568 MB packed, server at most 207 MB RAM; uploaded as release `index-v1` (12 parts, checksums checked) |
-| **Umar Hayat Ali** | **Docker and Render.** A `Dockerfile` that compiles on Linux (g++, CMake, Ninja), downloads Aizaz's index package and starts `build/server` with Render's `PORT`. A `render.yaml`, and a health check on `/api/health`. | Built the server, the web page and the `PORT` support | The page runs on a Render URL |
+| **Umar Hayat Ali** | **Docker and Render.** A `Dockerfile` that compiles on Linux (g++, CMake, Ninja), downloads Aizaz's index package and starts `build/server` with Render's `PORT`. A `render.yaml`, and a health check on `/api/health`. | Built the server, the web page and the `PORT` support | The page runs on a Render URL. `Dockerfile` and `render.yaml` ✅ done and tested (section 14); the Render service is not created yet |
 | **Tahreem Zafar** | **Checks and the final run.** Build from a fresh clone on Linux (in Docker) and run all 11 test programs there. Confirm the 2 GB limit is met and memory fits Render. Set `ADD_TOKEN` as a Render secret and test `/api/add` online. Decide what happens to added cases on restart (persistent disk, or note it as a limit). Write the README "Deployment" section. | Built adding documents and `/api/add`, which deployment affects | Tests pass on Linux; README explains deploying and its limits |
 
 ---
@@ -345,6 +345,9 @@ Git rules:
 ```
 DSA-Project/
   CMakeLists.txt          build instructions for CMake (C++17, -O2)
+  Dockerfile              builds the Linux image that Render runs (section 14)
+  .dockerignore           files that are not sent to Docker
+  render.yaml             settings of the Render service
   .gitignore              keeps data/, index/ and build/ out of Git
   .gitattributes          keeps .jsonl files byte-for-byte identical on every machine
   scripts/
@@ -1545,6 +1548,52 @@ The server started from the unpacked package (step 5):
 
 So the **full** index fits the free plan with about 300 MB to spare; no smaller subset is
 needed. The memory was measured on Windows; Tahreem Zafar checks it again on Linux in Docker.
+
+## 14. Docker image and Render settings
+
+**What it is:** the `Dockerfile` is the recipe for a small Linux system with our server, the
+index and the web page inside. Render builds it from GitHub and runs it. `render.yaml` holds
+the settings of the Render service.
+
+**How it is done:** three stages, only the last one becomes the image:
+
+1. **index:** downloads Aizaz's package (section 13), checks its SHA-256 and unpacks it. Docker
+   keeps this stage, so a code change does not download it again on the same computer.
+2. **compile:** compiles everything with g++ on Debian Linux and runs all 11 test programs.
+   If one fails, the build stops.
+3. **the image:** only `server`, `search`, `add_cases`, the index and `web/`. The server runs
+   as a normal user, not as root.
+
+`render.yaml`: free plan, branch `main`, health check `/api/health`, and a random secret
+`ADD_TOKEN` that Render makes itself (it is never in Git). Changing only the README, `sample/`
+or `scripts/` does not start a new build.
+
+**Commands** (Docker Desktop must be running; needs about 12 GB of free disk):
+
+```
+docker build -t caselaw .
+docker run --rm -p 8080:8080 caselaw          then open http://localhost:8080
+docker run --rm -p 8080:8080 --memory 512m --cpus 0.1 caselaw     with Render's free limits
+```
+
+**On Render:** New → Blueprint → choose this repository → Apply.
+
+**Result** (full dataset, on a laptop, limited to 512 MB RAM and 0.1 CPU like the free plan):
+
+| | |
+|---|---|
+| Build, with the 568 MB download | 9 minutes, 11 of 11 tests pass on Linux |
+| Start until the first answer | 12 s |
+| Memory, highest | 296 MB |
+| `negligence` / `breach of contract` | 6 ms / 720 ms |
+| `the of to and in` (the heaviest) | **15 s** (0.8 s without the CPU limit) |
+| `POST /api/add`, one case | 7.9 s; a wrong or missing token gets `403` |
+
+**Limits of the free plan:** after 15 minutes without visitors the site sleeps, and the next
+visit takes about a minute. Added cases are lost when it restarts. Queries made only of very
+common words are slow because of the 0.1 CPU; the speed limits of the course are met on a laptop.
+
+Code: `Dockerfile`, `.dockerignore`, `render.yaml`. Done by Umar Hayat Ali.
 
 ## Whole build on the full dataset (measured)
 
