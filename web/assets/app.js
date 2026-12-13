@@ -1,6 +1,6 @@
 /* Caselaw — front end for the C++ search engine.
-   Vanilla JS, hash routing:  #/   #/search?q=..&page=..   #/case/<docID>?q=..
-   Talks to the JSON API (api/stats, api/search, api/suggest, api/case/<id>).
+   Vanilla JS, hash routing:  #/   #/search?q=..&page=..&similar=1   #/case/<docID>?q=..   #/add
+   Talks to the JSON API (api/stats, api/search, api/suggest, api/case/<id>, api/add).
    If the API cannot be reached at start-up, falls back to window.CASELAW_DEMO. */
 (function () {
   "use strict";
@@ -20,12 +20,14 @@
   const fmtScore = (n) => (typeof n === "number" ? n.toFixed(2) : String(n));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  /** Server snippets contain <mark> only; escape everything else. Little words ("of") are
+  /** Server snippets are escaped already and contain <mark> only; escape again to be safe,
+      without showing "&quot;" as text. Little words ("of") are
       not marked when the query also has real words, so the marks point at what matters. */
   function safeSnippet(s, words) {
     const quiet = words.some((w) => !STOP.has(w));
     return esc(s).replace(/ …$/, "\u00a0…").replace(/&lt;mark&gt;(.*?)&lt;\/mark&gt;/gi, (all, w) =>
-      quiet && STOP.has(w.toLowerCase()) ? w : `<mark>${w}</mark>`);
+      quiet && STOP.has(w.toLowerCase()) ? w : `<mark>${w}</mark>`)
+      .replace(/&amp;(amp|lt|gt|quot|#39);/g, "&$1;");
   }
 
   const MONTHS = ["Jan", "Feb", "March", "April", "May", "June", "July", "Aug", "Sept", "Oct", "Nov", "Dec"];
@@ -76,8 +78,9 @@
   const state = {
     mode: "probing",           // "live" | "demo"
     stats: null,
-    cache: new Map(),          // search responses, key q|page
-    topScore: new Map(),       // best score of page 1, per query
+    similar: false,            // "Include similar words" is on
+    cache: new Map(),          // search responses, key q|similar|page
+    topScore: new Map(),       // best score of page 1, key q|similar
     scroll: new Map(),         // scroll position per hash (back/forward)
     hash: null,
     route: null,
@@ -99,7 +102,13 @@
     state.mode = "demo";
     state.stats = DEMO.stats;
     $$(".demo-pill").forEach((el) => { el.hidden = false; });
+    hideSimilarUI();
     document.body.classList.add("is-demo");
+  }
+
+  function hideSimilarUI() {
+    state.similar = false;
+    $$("[data-similar-ui]").forEach((el) => { el.hidden = true; });
   }
 
   // Decide once: real server or demo data.
@@ -110,6 +119,7 @@
         if (!s || typeof s.cases !== "number") throw new Error("not the Caselaw API");
         state.mode = "live";
         state.stats = s;
+        if (!s.semantic) hideSimilarUI();          // the server has no word vectors
       })
       .catch(enterDemo);
   })();
@@ -120,26 +130,29 @@
       if (state.stats) return state.stats;
       return (state.stats = await fetchJSON("api/stats"));
     },
-    cached(q, page) { return state.cache.get(q + "\u0000" + page); },
-    async search(q, page) {
+    queryKey(q, similar) { return q + "\u0000" + (similar ? 1 : 0); },
+    cached(q, page, similar) { return state.cache.get(api.queryKey(q, similar) + "\u0000" + page); },
+    async search(q, page, similar) {
       await ready;
-      const key = q + "\u0000" + page;
+      const qKey = api.queryKey(q, similar);
+      const key = qKey + "\u0000" + page;
+      const params = `q=${enc(q)}${similar ? "&semantic=1" : ""}`;
       if (state.cache.has(key)) return state.cache.get(key);
       let data;
       if (state.mode === "demo") {
         await wait(420);                     // let the skeleton breathe, like a real request
         data = DEMO.search(q, page, PAGE_SIZE);
       } else {
-        data = await fetchJSON(`api/search?q=${enc(q)}&page=${page}&size=${PAGE_SIZE}`);
+        data = await fetchJSON(`api/search?${params}&page=${page}&size=${PAGE_SIZE}`);
       }
       if (!data || !Array.isArray(data.results)) throw new Error("Malformed response");
       state.cache.set(key, data);
-      if (page === 1 && data.results.length) state.topScore.set(q, data.results[0].score);
+      if (page === 1 && data.results.length) state.topScore.set(qKey, data.results[0].score);
       // Page 4 opened directly: match % still compares with the best case of the whole search.
-      if (page > 1 && data.results.length && !state.topScore.has(q)) {
+      if (page > 1 && data.results.length && !state.topScore.has(qKey)) {
         try {
-          const best = state.mode === "demo" ? DEMO.search(q, 1, 1) : await fetchJSON(`api/search?q=${enc(q)}&page=1&size=1`);
-          state.topScore.set(q, best.results[0].score);
+          const best = state.mode === "demo" ? DEMO.search(q, 1, 1) : await fetchJSON(`api/search?${params}&page=1&size=1`);
+          state.topScore.set(qKey, best.results[0].score);
         } catch (e) { /* keep the top of this page as the reference */ }
       }
       return data;
@@ -154,13 +167,29 @@
       await ready;
       if (state.mode === "demo") { await wait(300); return DEMO.getCase(id); }
       return fetchJSON(`api/case/${enc(id)}`);
+    },
+    /** The similar words a search adds, e.g. ["stole", "stealing"] (to highlight them in a case). */
+    async similarWords(q) {
+      try { return ((await api.search(q, 1, true)).added || []).map((a) => a.word); }
+      catch (e) { return []; }
+    },
+    /** Add one case. Resolves to the server's answer; rejects with .status and .message. */
+    async addCase(body, key) {
+      await ready;
+      if (state.mode === "demo") throw new Error("The search server is offline, so nothing can be added right now.");
+      const headers = { "Content-Type": "application/json" };
+      if (key) headers["X-Add-Token"] = key;
+      const r = await fetch("api/add", { method: "POST", headers, body: JSON.stringify(body) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { const e = new Error(data.error || "HTTP " + r.status); e.status = r.status; throw e; }
+      return data;
     }
   };
 
   /* ------------------------------------------------------------------ routes */
-  const searchHref = (q, page) => `#/search?q=${enc(q)}${page > 1 ? "&page=" + page : ""}`;
+  const searchHref = (q, page) => `#/search?q=${enc(q)}${state.similar ? "&similar=1" : ""}${page > 1 ? "&page=" + page : ""}`;
   const caseHref = (id, q, page) =>
-    `#/case/${id}${q ? "?q=" + enc(q) + (page > 1 ? "&page=" + page : "") : ""}`;
+    `#/case/${id}${q ? "?q=" + enc(q) + (state.similar ? "&similar=1" : "") + (page > 1 ? "&page=" + page : "") : ""}`;
 
   function parseHash() {
     const raw = location.hash.replace(/^#/, "") || "/";
@@ -169,14 +198,16 @@
     const params = new URLSearchParams(i < 0 ? "" : raw.slice(i + 1));
     const q = (params.get("q") || "").trim();
     const page = Math.max(1, parseInt(params.get("page"), 10) || 1);
-    if (path === "/search") return { name: "search", q, page };
+    const similar = params.get("similar") === "1";
+    if (path === "/add") return { name: "add" };
+    if (path === "/search") return { name: "search", q, page, similar };
     const m = /^\/case\/(\d+)\/?$/.exec(path);
-    if (m) return { name: "case", id: parseInt(m[1], 10), q, page };
+    if (m) return { name: "case", id: parseInt(m[1], 10), q, page, similar };
     return { name: "home" };
   }
 
   /* ------------------------------------------------------------- view shell */
-  const views = { home: $("#view-home"), search: $("#view-results"), case: $("#view-case") };
+  const views = { home: $("#view-home"), search: $("#view-results"), case: $("#view-case"), add: $("#view-add") };
   const topbar = $("#topbar");
   const topInput = $("#q-top");
   const homeInput = $("#q-home");
@@ -211,9 +242,37 @@
 
   function render(route) {
     const token = ++state.token;
+    if (route.name === "search" || route.q) setSimilar(route.similar);
+    if (route.name === "add") return renderAdd();
     if (route.name === "search") return renderResults(route, token);
     if (route.name === "case") return renderCase(route, token);
     return renderHome(token);
+  }
+
+  /* ----------------------------------------------------------- similar words */
+  const similarInputs = [$("#similar-home"), $("#similar-top")];
+  function setSimilar(on) {
+    state.similar = !!on && !(state.stats && !state.stats.semantic);
+    similarInputs.forEach((el) => { el.checked = state.similar; });
+    $$("#example-chips a").forEach((a) => { a.href = searchHref(a.textContent, 1); });
+  }
+  similarInputs.forEach((el) => el.addEventListener("change", () => {
+    setSimilar(el.checked);
+    if (state.route.name === "search") location.hash = searchHref(state.route.q, 1);
+  }));
+
+  /** "Also searched: stole, stealing (for stolen) · auto, motor (for automobile)" */
+  function paintSimilar(data) {
+    const el = $("#results-similar");
+    const added = (data && data.added) || [];
+    el.hidden = !state.similar || !data;
+    if (el.hidden) return;
+    const groups = new Map();
+    added.forEach((a) => groups.set(a.forWord, (groups.get(a.forWord) || []).concat(a.word)));
+    el.innerHTML = added.length
+      ? "Also searched: " + Array.from(groups, ([word, list]) =>
+          `<span>${list.map((w) => `<em>${esc(w)}</em>`).join(", ")} for “${esc(word)}”</span>`).join("")
+      : "No similar words were found for this search.";
   }
 
   /* -------------------------------------------------------------------- home */
@@ -267,7 +326,7 @@
   }
 
   function renderResults(route, token) {
-    const { q, page } = route;
+    const { q, page, similar } = route;
     if (!q) { location.replace("#/"); return; }
 
     showView("search");
@@ -279,16 +338,17 @@
       resultsTitle.focus({ preventScroll: true });
     }
 
-    const cached = api.cached(q, page);
+    const cached = api.cached(q, page, similar);
     if (cached) { paintResults(route, cached); restoreScroll(0); return; }
 
     resultsMeta.textContent = "Searching the reports…";
+    paintSimilar(null);
     resultsBody.innerHTML = skeletonResults();
     resultsBody.setAttribute("aria-busy", "true");
     pager.hidden = true;
     window.scrollTo(0, 0);
 
-    api.search(q, page).then(
+    api.search(q, page, similar).then(
       (data) => {
         if (token !== state.token) return;
         paintResults(route, data);
@@ -312,6 +372,7 @@
     const unknown = data.unknown || [];
 
     paintSummary(total, ms, page, pages);
+    paintSimilar(data);
 
     if (!total || !data.results.length) {
       pager.hidden = true;
@@ -319,7 +380,7 @@
       return;
     }
 
-    const top = state.topScore.get(q) || data.results[0].score || 1;
+    const top = state.topScore.get(api.queryKey(q, route.similar)) || data.results[0].score || 1;
     const offset = (page - 1) * size;
     const items = data.results.map((r, i) => {
       const rel = Math.max(0.04, Math.min(1, (r.score || 0) / top));
@@ -359,7 +420,7 @@
         <span class="state__mark" aria-hidden="true">§</span>
         <h2 class="state__title">No case in the reports contains ${quoteList(unknown)}.</h2>
         <p class="state__text">Every word of a query must appear in a case for it to match, and
-          ${unknown.length > 1 ? "these words do" : "this word does"} not occur anywhere in 54,359 decisions.
+          ${unknown.length > 1 ? "these words do" : "this word does"} not occur anywhere in ${fmtInt((state.stats || DEMO.stats).cases)} decisions.
           Check the spelling${known.length ? ", or search without it" : ", or try one of these"}:</p>
         <div class="state__actions">${without}${exampleChips()}</div>
       </div>`;
@@ -495,18 +556,18 @@
       </div>`;
     window.scrollTo(0, 0);
 
-    api.getCase(route.id).then(
-      (c) => { if (token === state.token) paintCase(route, c); },
+    Promise.all([api.getCase(route.id), route.q && route.similar ? api.similarWords(route.q) : []]).then(
+      ([c, similar]) => { if (token === state.token) paintCase(route, c, similar); },
       (err) => { if (token === state.token) paintCaseError(route, err); }
     );
   }
 
-  function paintCase(route, c) {
+  function paintCase(route, c, similar) {
     reader.removeAttribute("aria-busy");
     const title = c.title || c.name || "Untitled case";
     document.title = `${title}${c.citation ? ", " + c.citation : ""} — Caselaw`;
 
-    const words = tokenize(route.q).filter((w) => !STOP.has(w));
+    const words = tokenize(route.q).concat(similar).filter((w) => !STOP.has(w));
     const re = words.length
       ? new RegExp("\\b(?:" + words.map((w) => w.replace(/[^a-z0-9]/g, "")).join("|") + ")\\b", "gi")
       : null;
@@ -618,6 +679,101 @@
     if (!expand && hm.getBoundingClientRect().top < 0) {
       hm.scrollIntoView({ block: "start", behavior: reducedMotion.matches ? "auto" : "smooth" });
     }
+  }
+
+  /* -------------------------------------------------------------- add a case */
+  const addForm = $("#add-form");
+  const addDone = $("#add-done");
+  const addSubmit = $("#add-submit");
+  const addError = $("#add-error");
+  const addField = { name: $("#add-name"), court: $("#add-court"), date: $("#add-date"),
+                     cite: $("#add-cite"), text: $("#add-text"), key: $("#add-key") };
+  // On the team's own computer the server needs no key (it still may ask: 403 shows the field).
+  const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  $("#add-key-field").hidden = isLocal;
+
+  function renderAdd() {
+    showView("add");
+    topInput.value = "";
+    document.title = "Add a case — Caselaw";
+    addForm.hidden = false;
+    addDone.innerHTML = "";
+    restoreScroll(0);
+    $("#add-title").focus({ preventScroll: true });
+  }
+
+  function fieldError(name, message) {
+    const p = $(`#add-${name}-err`);
+    p.textContent = message || "";
+    p.hidden = !message;
+    addField[name].setAttribute("aria-invalid", message ? "true" : "false");
+    return !message;
+  }
+  ["name", "date", "text", "key"].forEach((n) => addField[n].addEventListener("input", () => fieldError(n, "")));
+
+  addForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (addSubmit.disabled) return;
+    const v = (n) => addField[n].value.trim();
+    addError.hidden = true;
+    const ok = [
+      fieldError("name", v("name") ? "" : "Enter the name of the case."),
+      fieldError("date", addField.date.validity.valid ? "" : "Enter a full date from 1800 on, or leave it empty."),
+      fieldError("text", v("text") ? "" : "Enter the text of the decision."),
+      fieldError("key", $("#add-key-field").hidden || v("key") ? "" : "Enter the access key.")
+    ];
+    if (ok.indexOf(false) >= 0) { $('[aria-invalid="true"]', addForm).focus(); return; }
+
+    // The same JSON shape as the dataset (Caselaw Access Project).
+    const body = {
+      name: v("name"), name_abbreviation: v("name"), decision_date: v("date"),
+      court: { name: v("court") },
+      citations: v("cite") ? [{ type: "official", cite: v("cite") }] : [],
+      casebody: { opinions: [{ type: "majority", author: "", text: v("text") }] }
+    };
+    addSubmit.disabled = true;
+    addSubmit.textContent = "Adding…";
+    try {
+      const r = await api.addCase(body, v("key"));
+      if (!r.added) throw new Error((r.skipped && r.skipped[0]) || "The case was not added.");
+      state.cache.clear();                       // old results do not know the new case
+      state.topScore.clear();
+      if (state.stats) state.stats.cases = r.cases;
+      if (state.route.name === "add") paintAdded(body.name, r);
+      ["name", "date", "cite", "text"].forEach((n) => { addField[n].value = ""; });
+    } catch (err) {
+      if (err.status === 403) {
+        $("#add-key-field").hidden = false;
+        fieldError("key", "This access key is not right.");
+        addField.key.focus();
+      } else {
+        addError.textContent = err.status || !(err instanceof TypeError)
+          ? "Not added: " + err.message
+          : "The server could not be reached. Search for the case before trying again, so it is not added twice.";
+        addError.hidden = false;
+      }
+    } finally {
+      addSubmit.disabled = false;
+      addSubmit.textContent = "Add case";
+    }
+  });
+
+  function paintAdded(name, r) {
+    addForm.hidden = true;
+    addDone.innerHTML = `
+      <div class="state">
+        <span class="state__mark" aria-hidden="true">§</span>
+        <h2 class="state__title" tabindex="-1">${caseNameHTML(name)} is in the reports.</h2>
+        <p class="state__text">Added in ${(r.ms / 1000).toFixed(2)} seconds. The library now holds ${fmtInt(r.cases)} cases, and this one can be searched already.</p>
+        <div class="state__actions">
+          <a class="btn" href="#/case/${r.firstDocID}">Open the case</a>
+          <a class="btn btn--ghost" href="${searchHref(name, 1)}">Search for it</a>
+          <button class="btn btn--ghost" type="button" data-another>Add another</button>
+        </div>
+      </div>`;
+    $("[data-another]", addDone).addEventListener("click", () => { renderAdd(); addField.name.focus(); });
+    window.scrollTo(0, 0);
+    $(".state__title", addDone).focus({ preventScroll: true });
   }
 
   /* ---------------------------------------------------------- match navigator */
@@ -757,7 +913,7 @@
       const q = input.value.trim().replace(/\s+/g, " ");
       if (!q) { input.focus(); return; }
       const href = searchHref(q, 1);
-      if (location.hash === href) { state.cache.delete(q + "\u0000" + 1); render(parseHash()); }
+      if (location.hash === href) { state.cache.delete(api.queryKey(q, state.similar) + "\u0000" + 1); render(parseHash()); }
       else location.hash = href;
     });
   }
@@ -768,7 +924,7 @@
   /* ------------------------------------------------------- global shortcuts */
   document.addEventListener("keydown", (e) => {
     const t = e.target;
-    const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "/") {
       const input = state.route && state.route.name === "home" ? homeInput : topInput;

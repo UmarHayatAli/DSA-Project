@@ -28,6 +28,7 @@
     </symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -52,6 +53,7 @@
         </button>
         <ul class="ac" id="ac-top" role="listbox" aria-label="Suggestions" hidden></ul>
       </form>
+      <a class="addlink" href="#/add"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>Add a case</span></a>
       <p class="demo-pill" title="The search server could not be reached, so built-in sample data is shown" hidden><span class="demo-pill__dot" aria-hidden="true"></span><span class="demo-pill__text">Demo data — server offline</span></p>
     </div>
   </header>
@@ -69,8 +71,8 @@
               <span class="brand__name">Caselaw</span>
             </a>
             <div class="hero__meta">
-              <p class="hero__edition">The Arkansas Reports</p>
               <p class="demo-pill" title="The search server could not be reached, so built-in sample data is shown" hidden><span class="demo-pill__dot" aria-hidden="true"></span><span class="demo-pill__text">Demo data — server offline</span></p>
+              <a class="addlink" href="#/add"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>Add a case</span></a>
             </div>
           </nav>
 
@@ -94,7 +96,15 @@
             </form>
             <p class="visually-hidden" id="home-hint">Type to see word suggestions. Use the up and down arrow keys to choose one.</p>
 
-            <div class="chips reveal" style="--d:3">
+            <div class="reveal" style="--d:3">
+              <label class="switch" data-similar-ui>
+                <input class="switch__input" id="similar-home" type="checkbox" role="switch">
+                <span class="switch__track" aria-hidden="true"></span>
+                <span class="switch__text">Include similar words</span>
+              </label>
+            </div>
+
+            <div class="chips reveal" style="--d:4">
               <span class="chips__label">Try</span>
               <ul class="chips__list" id="example-chips">
                 <li><a class="chip" href="#/search?q=negligence">negligence</a></li>
@@ -106,7 +116,7 @@
             </div>
           </div>
 
-          <figure class="timeline reveal" style="--d:4" aria-label="Coverage: 1837 to 2009">
+          <figure class="timeline reveal" style="--d:5" aria-label="Coverage: 1837 to 2009">
             <div class="timeline__rail" aria-hidden="true">
               <span class="timeline__glint"></span>
             </div>
@@ -129,7 +139,15 @@
         <header class="results__head">
           <p class="label">Results for</p>
           <h1 class="results__title" id="results-title" tabindex="-1"></h1>
-          <p class="results__meta" id="results-meta" aria-live="polite"></p>
+          <div class="results__line">
+            <p class="results__meta" id="results-meta" aria-live="polite"></p>
+            <label class="switch" data-similar-ui>
+              <input class="switch__input" id="similar-top" type="checkbox" role="switch">
+              <span class="switch__track" aria-hidden="true"></span>
+              <span class="switch__text">Include similar words</span>
+            </label>
+          </div>
+          <p class="results__similar" id="results-similar" hidden></p>
         </header>
         <div id="results-body"></div>
         <nav class="pager" id="pager" aria-label="Result pages" hidden></nav>
@@ -139,6 +157,56 @@
     <!-- ===================== CASE READER ===================== -->
     <section class="view view--case" id="view-case" aria-labelledby="case-title" hidden>
       <div class="reader" id="reader"></div>
+    </section>
+
+    <!-- ===================== ADD A CASE ===================== -->
+    <section class="view view--add" id="view-add" aria-labelledby="add-title" hidden>
+      <div class="add">
+        <header class="add__head">
+          <p class="label">Add a case</p>
+          <h1 class="add__title" id="add-title" tabindex="-1">Put a new decision on the&nbsp;shelf.</h1>
+          <p class="add__intro">Fill in the case and save it. It can be found in a search straight away.</p>
+        </header>
+        <form class="add__form" id="add-form" autocomplete="off" novalidate>
+          <div class="field field--wide">
+            <label for="add-name">Case name</label>
+            <input id="add-name" type="text" maxlength="200" placeholder="Ali v. Khan" aria-describedby="add-name-err">
+            <p class="field__error" id="add-name-err" hidden></p>
+          </div>
+          <div class="field">
+            <label for="add-court">Court</label>
+            <select id="add-court">
+              <option value="Arkansas Supreme Court">Supreme Court</option>
+              <option value="Arkansas Court of Appeals">Court of Appeals</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="add-date">Date decided <small>optional</small></label>
+            <input id="add-date" type="date" min="1800-01-01" aria-describedby="add-date-err">
+            <p class="field__error" id="add-date-err" hidden></p>
+          </div>
+          <div class="field">
+            <label for="add-cite">Citation <small>optional</small></label>
+            <input id="add-cite" type="text" maxlength="60" placeholder="373 Ark. 14">
+          </div>
+          <div class="field field--wide">
+            <label for="add-text">Text of the decision</label>
+            <textarea id="add-text" rows="11" placeholder="Paste or type the opinion here…" aria-describedby="add-text-err"></textarea>
+            <p class="field__error" id="add-text-err" hidden></p>
+          </div>
+          <div class="field field--wide field--key" id="add-key-field">
+            <label for="add-key">Access key</label>
+            <input id="add-key" type="password" autocomplete="off" aria-describedby="add-key-err add-key-help">
+            <p class="field__help" id="add-key-help">Only people with the key can add cases to this site.</p>
+            <p class="field__error" id="add-key-err" hidden></p>
+          </div>
+          <p class="add__error" id="add-error" role="alert" hidden></p>
+          <div class="add__actions field--wide">
+            <button class="btn" id="add-submit" type="submit">Add case</button>
+          </div>
+        </form>
+        <div id="add-done" role="status"></div>
+      </div>
     </section>
 
   </main>
