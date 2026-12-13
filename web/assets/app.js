@@ -20,8 +20,13 @@
   const fmtScore = (n) => (typeof n === "number" ? n.toFixed(2) : String(n));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  /** Server snippets contain <mark> only; escape everything else. */
-  const safeSnippet = (s) => esc(s).replace(/&lt;(\/?)mark&gt;/gi, "<$1mark>");
+  /** Server snippets contain <mark> only; escape everything else. Little words ("of") are
+      not marked when the query also has real words, so the marks point at what matters. */
+  function safeSnippet(s, words) {
+    const quiet = words.some((w) => !STOP.has(w));
+    return esc(s).replace(/ …$/, "\u00a0…").replace(/&lt;mark&gt;(.*?)&lt;\/mark&gt;/gi, (all, w) =>
+      quiet && STOP.has(w.toLowerCase()) ? w : `<mark>${w}</mark>`);
+  }
 
   const MONTHS = ["Jan", "Feb", "March", "April", "May", "June", "July", "Aug", "Sept", "Oct", "Nov", "Dec"];
   /** "1900-06-16" -> "June 16, 1900";  "1880-11-00" -> "Nov 1880";  "1839-00-00" -> "1839" */
@@ -46,7 +51,7 @@
     return c || "Arkansas court";
   }
   const courtBadge = (c) =>
-    `<span class="badge badge--${c === "Appeals" ? "appeals" : "supreme"}">${esc(courtName(c))}</span>`;
+    `<span class="badge badge--${c === "Appeals" ? "appeals" : "supreme"}">${c === "Appeals" ? "Court of Appeals" : c === "Supreme" ? "Supreme Court" : esc(courtName(c))}</span>`;
 
   function opinionLabel(type) {
     const t = String(type || "").toLowerCase().replace(/[-_]/g, " ").trim();
@@ -130,6 +135,13 @@
       if (!data || !Array.isArray(data.results)) throw new Error("Malformed response");
       state.cache.set(key, data);
       if (page === 1 && data.results.length) state.topScore.set(q, data.results[0].score);
+      // Page 4 opened directly: match % still compares with the best case of the whole search.
+      if (page > 1 && data.results.length && !state.topScore.has(q)) {
+        try {
+          const best = state.mode === "demo" ? DEMO.search(q, 1, 1) : await fetchJSON(`api/search?q=${enc(q)}&page=1&size=1`);
+          state.topScore.set(q, best.results[0].score);
+        } catch (e) { /* keep the top of this page as the reference */ }
+      }
       return data;
     },
     async suggest(prefix) {
@@ -229,7 +241,6 @@
   const resultsMeta = $("#results-meta");
   const resultsTitle = $("#results-title");
   const pager = $("#pager");
-  const aside = $("#results-aside");
 
   function skeletonResults() {
     const card = () => `
@@ -271,11 +282,10 @@
     const cached = api.cached(q, page);
     if (cached) { paintResults(route, cached); restoreScroll(0); return; }
 
-    resultsMeta.innerHTML = `<span>Searching the reports…</span>`;
+    resultsMeta.textContent = "Searching the reports…";
     resultsBody.innerHTML = skeletonResults();
     resultsBody.setAttribute("aria-busy", "true");
     pager.hidden = true;
-    aside.innerHTML = "";
     window.scrollTo(0, 0);
 
     api.search(q, page).then(
@@ -301,20 +311,13 @@
     const words = data.words && data.words.length ? data.words : tokenize(q);
     const unknown = data.unknown || [];
 
-    paintAside(words, unknown, total, ms, pages);
+    paintSummary(total, ms, page, pages);
 
     if (!total || !data.results.length) {
       pager.hidden = true;
-      resultsMeta.innerHTML = `No matching cases${ms ? `<span class="sep">·</span>${ms} ms` : ""}`;
       resultsBody.innerHTML = emptyState(q, words, unknown, page, pages, total);
       return;
     }
-
-    const every = words.length > 1 ? "contain every word" : `${plural(total, "contains", "contain")} this word`;
-    resultsMeta.innerHTML =
-      `<strong>${fmtInt(total)}</strong> ${plural(total, "case", "cases")} ${every}` +
-      (ms ? `<span class="sep">·</span>${ms} ms` : "") +
-      (pages > 1 ? `<span class="sep">·</span>page ${fmtInt(page)} of ${fmtInt(pages)}` : "");
 
     const top = state.topScore.get(q) || data.results[0].score || 1;
     const offset = (page - 1) * size;
@@ -326,19 +329,19 @@
       <li class="result" style="--i:${i}">
         <span class="result__rank" aria-hidden="true">${offset + i + 1}</span>
         <div class="result__body">
-          <div class="result__top">
-            <h2 class="result__title"><a href="${caseHref(r.docID, q, page)}">${caseNameHTML(r.title)}</a></h2>
-            <div class="relevance" title="Relevance: ${pct}% of the top result’s score (score ${esc(fmtScore(r.score))})">
-              <span class="relevance__track" aria-hidden="true"><span class="relevance__fill" style="--r:${rel.toFixed(3)}"></span></span>
-              <span class="relevance__value"><span class="visually-hidden">Relevance </span>${pct}%</span>
-            </div>
-          </div>
+          <h2 class="result__title"><a href="${caseHref(r.docID, q, page)}">${caseNameHTML(r.title)}</a></h2>
+          ${r.snippet ? `<p class="result__snippet">${safeSnippet(r.snippet, words)}</p>` : ""}
+        </div>
+        <div class="result__facts">
           <p class="result__meta">
-            ${r.citation ? `<span class="cite">${esc(r.citation)}</span><span class="sep" aria-hidden="true">·</span>` : ""}
+            ${r.citation ? `<span class="cite">${esc(r.citation)}</span>` : ""}
             <time${iso ? ` datetime="${iso}"` : ""}>${fmtDate(r.date)}</time>
             ${courtBadge(r.court)}
           </p>
-          ${r.snippet ? `<p class="result__snippet">${safeSnippet(r.snippet)}</p>` : ""}
+          <div class="relevance" title="Relevance: ${pct}% of the top result’s score (score ${esc(fmtScore(r.score))})">
+            <span class="relevance__value">${pct}% match</span>
+            <span class="relevance__track" aria-hidden="true"><span class="relevance__fill" style="--r:${rel.toFixed(3)}"></span></span>
+          </div>
         </div>
       </li>`;
     }).join("");
@@ -384,7 +387,6 @@
   function paintError(route, err) {
     resultsBody.removeAttribute("aria-busy");
     pager.hidden = true;
-    aside.innerHTML = "";
     resultsMeta.textContent = "";
     const offline = !err || !err.status;
     resultsBody.innerHTML = `
@@ -424,23 +426,13 @@
     pager.hidden = false;
   }
 
-  function paintAside(words, unknown, total, ms, pages) {
-    const chips = words.map((w, i) =>
-      (i ? `<span class="parsed__op" aria-hidden="true">AND</span>` : "") +
-      `<span class="parsed__word${unknown.indexOf(w) >= 0 ? " parsed__word--unknown" : ""}">${esc(w)}</span>`).join("");
-    aside.innerHTML = `
-      <div class="aside-block">
-        <h2 class="label">The query, as parsed</h2>
-        <div class="parsed">${chips || "—"}</div>
-        <dl class="facts">
-          <div><dt>Matching cases</dt><dd>${fmtInt(total)}</dd></div>
-          ${ms ? `<div><dt>Search time</dt><dd>${ms} ms</dd></div>` : ""}
-          <div><dt>Result pages</dt><dd>${total ? fmtInt(pages) : "0"}</dd></div>
-          <div><dt>Collection</dt><dd>${fmtInt((state.stats || DEMO.stats).cases)} cases</dd></div>
-        </dl>
-        <p class="aside-note">A case matches only if it contains every word. Matches are ranked by BM25,
-          boosted for words in the case name, words close together, and PageRank.</p>
-      </div>`;
+  /** The quiet line under the heading: "651 of 54,359 cases · 0.8 ms · page 4 of 66" */
+  function paintSummary(total, ms, page, pages) {
+    const all = fmtInt((state.stats || DEMO.stats).cases);
+    const parts = [total ? `<strong>${fmtInt(total)}</strong> of ${all} cases` : `No match in ${all} cases`];
+    if (total && ms) parts.push(`${ms} ms`);
+    if (total && pages > 1) parts.push(`page ${fmtInt(page)} of ${fmtInt(pages)}`);
+    resultsMeta.innerHTML = parts.map((p) => `<span>${p}</span>`).join("");
   }
 
   /* ------------------------------------------------------------- case reader */
@@ -566,11 +558,8 @@
               ${c.citation ? `<div><dt>Citation</dt><dd class="cite">${esc(c.citation)}</dd></div>` : ""}
               <div><dt>Decided</dt><dd>${fmtDate(c.date)}</dd></div>
               <div><dt>Court</dt><dd>${esc(courtName(c.court))}</dd></div>
-              <div><dt>Standing</dt><dd>${prPct >= 0
-                ? `Cited more than ${prPct}% of cases<span class="pr" aria-hidden="true"><i style="--p:${pr.toFixed(3)}"></i></span>`
-                : `<span class="muted">No PageRank</span>`}</dd></div>
+              ${prPct >= 0 ? `<div><dt>Standing</dt><dd>Cited more than ${prPct}% of cases<span class="pr" aria-hidden="true"><i style="--p:${pr.toFixed(3)}"></i></span></dd></div>` : ""}
               ${c.wordCount ? `<div><dt>Opinion length</dt><dd>${fmtInt(c.wordCount)} words</dd></div>` : ""}
-              <div><dt>Document ID</dt><dd>${esc(c.docID != null ? c.docID : route.id)}</dd></div>
             </dl>
           </div>
         </aside>

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Caselaw — Search 172 years of Arkansas law</title>
-  <meta name="description" content="Search 54,359 Arkansas court decisions from 1837 to 2009. A search engine built from scratch in C++ for CS-250 Data Structures &amp; Algorithms, NUST SEECS.">
+  <meta name="description" content="Search 54,359 Arkansas court decisions from 1837 to 2009. Find opinions of the Supreme Court and the Court of Appeals by any word they contain.">
   <meta name="theme-color" content="#0E1512">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230E1512'/%3E%3Crect x='5' y='5' width='54' height='54' rx='7' fill='none' stroke='%23B08D57' stroke-width='1.5'/%3E%3Ctext x='32' y='46' font-family='Georgia,serif' font-size='40' text-anchor='middle' fill='%23D9BC87'%3E%C2%A7%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -69,7 +69,7 @@
               <span class="brand__name">Caselaw</span>
             </a>
             <div class="hero__meta">
-              <p class="hero__edition">The Arkansas Reports <span aria-hidden="true">·</span> <span aria-label="1837 to 2009">MDCCCXXXVII–MMIX</span></p>
+              <p class="hero__edition">The Arkansas Reports</p>
               <p class="demo-pill" title="The search server could not be reached, so built-in sample data is shown" hidden><span class="demo-pill__dot" aria-hidden="true"></span><span class="demo-pill__text">Demo data — server offline</span></p>
             </div>
           </nav>
@@ -113,11 +113,7 @@
             <figcaption class="timeline__labels">
               <span class="timeline__year" data-stat="firstYear">1837</span>
               <span class="timeline__stats">
-                <span><b data-stat="cases">54,359</b> decisions</span>
-                <span class="dot" aria-hidden="true">·</span>
-                <span><b data-stat="words">221,742</b> indexed words</span>
-                <span class="dot" aria-hidden="true">·</span>
-                <span><b data-stat="barrels">20</b> barrels</span>
+                <span><b data-stat="cases">54,359</b> court decisions</span>
               </span>
               <span class="timeline__year" data-stat="lastYear">2009</span>
             </figcaption>
@@ -125,51 +121,18 @@
         </div>
       </div>
 
-      <section class="method" aria-labelledby="method-title">
-        <div class="method__inner">
-          <header class="method__head">
-            <p class="label">How it works</p>
-            <h2 class="method__title" id="method-title">From a query to a ranked list, in our own&nbsp;C++.</h2>
-          </header>
-          <ol class="method__steps">
-            <li>
-              <span class="method__num" aria-hidden="true">I</span>
-              <h3>Lexicon</h3>
-              <p>Every distinct word in the reports gets a numeric wordID and its document frequency.</p>
-            </li>
-            <li>
-              <span class="method__num" aria-hidden="true">II</span>
-              <h3>Inverted index</h3>
-              <p>For each word, a docID-sorted list of the cases it appears in, with every position.</p>
-            </li>
-            <li>
-              <span class="method__num" aria-hidden="true">III</span>
-              <h3>Barrels</h3>
-              <p>The index is cut into <span data-stat="barrels">20</span> barrels by wordID, so a query reads only the lists it needs.</p>
-            </li>
-            <li>
-              <span class="method__num" aria-hidden="true">IV</span>
-              <h3>Ranking</h3>
-              <p>Lists are intersected rarest-first, then scored by BM25, word proximity and PageRank.</p>
-            </li>
-          </ol>
-        </div>
-      </section>
     </section>
 
     <!-- ===================== RESULTS ===================== -->
     <section class="view view--results" id="view-results" aria-labelledby="results-title" hidden>
       <div class="results">
-        <div class="results__main">
-          <header class="results__head">
-            <p class="label">Results for</p>
-            <h1 class="results__title" id="results-title" tabindex="-1"></h1>
-            <p class="results__meta" id="results-meta" aria-live="polite"></p>
-          </header>
-          <div id="results-body"></div>
-          <nav class="pager" id="pager" aria-label="Result pages" hidden></nav>
-        </div>
-        <aside class="results__aside" id="results-aside" aria-label="About this search"></aside>
+        <header class="results__head">
+          <p class="label">Results for</p>
+          <h1 class="results__title" id="results-title" tabindex="-1"></h1>
+          <p class="results__meta" id="results-meta" aria-live="polite"></p>
+        </header>
+        <div id="results-body"></div>
+        <nav class="pager" id="pager" aria-label="Result pages" hidden></nav>
       </div>
     </section>
 
@@ -182,14 +145,7 @@
 
   <footer class="footer" id="footer">
     <div class="footer__inner">
-      <div class="footer__brand">
-        <svg class="brand__mark" aria-hidden="true"><use href="#mark"/></svg>
-        <div>
-          <p class="footer__team">M. Aizaz Wajid <span aria-hidden="true">·</span> Umar Hayat Ali <span aria-hidden="true">·</span> Tahreem Zafar</p>
-          <p class="footer__course">CS-250 Data Structures &amp; Algorithms <span aria-hidden="true">·</span> NUST SEECS</p>
-        </div>
-      </div>
-      <p class="footer__credit">Case data: <span>Caselaw Access Project, Harvard Law School Library (CC0)</span></p>
+      <p class="footer__credit">Decisions from the <a href="https://case.law/" target="_blank" rel="noopener">Caselaw Access Project</a>, Harvard Law School Library</p>
     </div>
   </footer>
 
