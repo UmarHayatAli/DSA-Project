@@ -1,0 +1,17 @@
+# Settings for Render (render.com -> New -> Blueprint -> this repository).
+services:
+  - type: web
+    name: caselaw-search
+    runtime: docker            # builds the Dockerfile in this folder
+    plan: free                 # 512 MB RAM
+    region: singapore          # the Render region nearest to Pakistan
+    branch: main
+    healthCheckPath: /api/health
+    buildFilter:
+      ignoredPaths:            # no new build when only these change
+        - README.md
+        - sample/**
+        - scripts/**
+    envVars:
+      - key: ADD_TOKEN         # needed in the header X-Add-Token for /api/add
+        generateValue: true    # Render makes a random secret; it is never in Git
