@@ -7,6 +7,8 @@ Search Engine* (Brin and Page, 1998). It searches 54,359 Arkansas court cases fr
 Caselaw Access Project. The core engine is written in C++17, and all index data is stored
 in files (no database).
 
+**Live site:** https://caselaw-search-production.up.railway.app
+
 **Team:** M. Aizaz Wajid (548772), Umar Hayat Ali (561900), Tahreem Zafar (547588)
 
 This README has three parts:
@@ -64,7 +66,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
 | 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. Left (web page, optional): a form that sends a case to `/api/add` | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
-| 2 | **Deployment** | **Docker image ✅ done (section 14):** `Dockerfile` and `render.yaml`, tested on a laptop with Render's limits. **Left:** create the service on Render, then the online checks. **Index package ✅ done (section 13):** the full index as one 568 MB package in the GitHub Release `index-v1` (12 parts of 50 MB, joined by one `curl` command); the server needs 207 MB RAM with it at most (Render free plan: 512 MB) | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
+| 2 | **Deployment** | ✅ **The site is online (section 14): [live site](https://caselaw-search-production.up.railway.app)**, on Railway instead of Render, because Render asked for a bank card. **Left:** Tahreem's online checks, and asking the teacher if Railway is accepted. **Index package ✅ done (section 13):** the full index as one 568 MB package in the GitHub Release `index-v1` (12 parts of 50 MB, joined by one `curl` command); the server needs 207 MB RAM with it at most (Render free plan: 512 MB) | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
 
@@ -80,8 +82,8 @@ Viva: **18 Dec**.
 | Member | Part | Why | Done when |
 |---|---|---|---|
 | **M. Aizaz Wajid** | **Index for deployment.** A script that builds the chosen index (full or a subset) together with `vectors.bin`, packs it, and uploads it somewhere the build can download it (e.g. a GitHub Release). Measures its size and the server's memory with it. | Wrote `download_dataset.py`, `download_glove.py` and semantic search | ✅ Done (section 13): `python scripts/pack_index.py` makes, checks and (with `--upload`) uploads the package; 568 MB packed, server at most 207 MB RAM; uploaded as release `index-v1` (12 parts, checksums checked) |
-| **Umar Hayat Ali** | **Docker and Render.** A `Dockerfile` that compiles on Linux (g++, CMake, Ninja), downloads Aizaz's index package and starts `build/server` with Render's `PORT`. A `render.yaml`, and a health check on `/api/health`. | Built the server, the web page and the `PORT` support | The page runs on a Render URL. `Dockerfile` and `render.yaml` ✅ done and tested (section 14); the Render service is not created yet |
-| **Tahreem Zafar** | **Checks and the final run.** Build from a fresh clone on Linux (in Docker) and run all 11 test programs there. Confirm the 2 GB limit is met and memory fits Render. Set `ADD_TOKEN` as a Render secret and test `/api/add` online. Decide what happens to added cases on restart (persistent disk, or note it as a limit). Write the README "Deployment" section. | Built adding documents and `/api/add`, which deployment affects | Tests pass on Linux; README explains deploying and its limits |
+| **Umar Hayat Ali** | **Docker and Render.** A `Dockerfile` that compiles on Linux (g++, CMake, Ninja), downloads Aizaz's index package and starts `build/server` with Render's `PORT`. A `render.yaml`, and a health check on `/api/health`. | Built the server, the web page and the `PORT` support | ✅ Done (section 14): the `Dockerfile` is tested and the site runs on Railway (Render asked for a bank card) |
+| **Tahreem Zafar** | **Checks and the final run.** Build from a fresh clone on Linux (in Docker) and run all 11 test programs there. Confirm the 2 GB limit is met and memory fits Railway (1 GB). `ADD_TOKEN` is already set on Railway (Variables tab); test `/api/add` online. Decide what happens to added cases on restart (persistent disk, or note it as a limit). Write the README "Deployment" section. | Built adding documents and `/api/add`, which deployment affects | Tests pass on Linux; README explains deploying and its limits |
 
 ---
 
@@ -345,9 +347,9 @@ Git rules:
 ```
 DSA-Project/
   CMakeLists.txt          build instructions for CMake (C++17, -O2)
-  Dockerfile              builds the Linux image that Render runs (section 14)
+  Dockerfile              builds the Linux image that runs online (section 14)
   .dockerignore           files that are not sent to Docker
-  render.yaml             settings of the Render service
+  render.yaml             settings for Render (not used now, see section 14)
   .gitignore              keeps data/, index/ and build/ out of Git
   .gitattributes          keeps .jsonl files byte-for-byte identical on every machine
   scripts/
@@ -1092,9 +1094,9 @@ GET /api/search?q=negligence&n=2      (the real answer is on one line, keys sort
   button: home (`#/`), results (`#/search?q=...`) and the case reader (`#/case/ID?q=...`).
   - Home: the search box with autocomplete (keys ↑ ↓ Enter Esc), example queries, the
     numbers of the index.
-  - Results: match count and time, result cards with a snippet and a relevance bar, the query
-    as parsed (word AND word), pages.
-  - Case reader: the case typeset like a law report, with citation, date, court and PageRank,
+  - Results: one line with the match count, time and page, result cards with a snippet, the
+    citation, date and court, and how well the case matches compared with the best result.
+  - Case reader: the case typeset like a law report, with citation, date, court and how often it is cited (PageRank),
     long head matter folded, the query words highlighted and a "next / previous match" button.
   - If the server cannot be reached (e.g. `index.html` opened as a file), the page uses
     built-in demo data and says so in a small label.
@@ -1549,11 +1551,15 @@ The server started from the unpacked package (step 5):
 So the **full** index fits the free plan with about 300 MB to spare; no smaller subset is
 needed. The memory was measured on Windows; Tahreem Zafar checks it again on Linux in Docker.
 
-## 14. Docker image and Render settings
+## 14. Docker image and the live site
 
 **What it is:** the `Dockerfile` is the recipe for a small Linux system with our server, the
-index and the web page inside. Render builds it from GitHub and runs it. `render.yaml` holds
-the settings of the Render service.
+index and the web page inside. **Railway** builds it from GitHub and runs it:
+
+**https://caselaw-search-production.up.railway.app**
+
+The plan was Render, but Render asked for a bank card even for the free plan. Railway runs the
+same `Dockerfile` without a card, so only the host changed, not the code.
 
 **How it is done:** three stages, only the last one becomes the image:
 
@@ -1564,9 +1570,8 @@ the settings of the Render service.
 3. **the image:** only `server`, `search`, `add_cases`, the index and `web/`. The server runs
    as a normal user, not as root.
 
-`render.yaml`: free plan, branch `main`, health check `/api/health`, and a random secret
-`ADD_TOKEN` that Render makes itself (it is never in Git). Changing only the README, `sample/`
-or `scripts/` does not start a new build.
+The secret `ADD_TOKEN` for `POST /api/add` is set on Railway (service → Variables); it is
+never in Git. `render.yaml` holds the same settings for Render, if we can use it later.
 
 **Commands** (Docker Desktop must be running; needs about 12 GB of free disk):
 
@@ -1576,9 +1581,21 @@ docker run --rm -p 8080:8080 caselaw          then open http://localhost:8080
 docker run --rm -p 8080:8080 --memory 512m --cpus 0.1 caselaw     with Render's free limits
 ```
 
-**On Render:** New → Blueprint → choose this repository → Apply.
+**On Railway:** New Project → Deploy from GitHub repo → this repository, branch `main`. It finds
+the `Dockerfile` itself. Then Settings → Networking → Generate Domain makes the link.
+On Render: New → Blueprint → this repository → Apply (asks for a card).
 
-**Result** (full dataset, on a laptop, limited to 512 MB RAM and 0.1 CPU like the free plan):
+**Result of the live site** (full dataset, time of the search inside the server; each request
+also takes about 0.5 s to travel from Pakistan to the server in the US):
+
+| Request | Result |
+|---|---|
+| `/api/health` | 54,359 cases, 221,742 words, index loaded in 0.9 s |
+| `negligence` / `breach of contract` | 31 ms / 73 ms |
+| `the of to and in` (the heaviest) | 0.5-1 s |
+| `POST /api/add` without the token | refused with `403` |
+
+**Result of the image on a laptop**, limited to 512 MB RAM and 0.1 CPU like Render's free plan:
 
 | | |
 |---|---|
@@ -1589,9 +1606,9 @@ docker run --rm -p 8080:8080 --memory 512m --cpus 0.1 caselaw     with Render's 
 | `the of to and in` (the heaviest) | **15 s** (0.8 s without the CPU limit) |
 | `POST /api/add`, one case | 7.9 s; a wrong or missing token gets `403` |
 
-**Limits of the free plan:** after 15 minutes without visitors the site sleeps, and the next
-visit takes about a minute. Added cases are lost when it restarts. Queries made only of very
-common words are slow because of the 0.1 CPU; the speed limits of the course are met on a laptop.
+**Limits:** Railway's free trial lasts 30 days from 13 Dec 2026 or until its $5 credit is used.
+Cases added online are lost when the site restarts or is built again, so do not push to `main`
+just before the viva.
 
 Code: `Dockerfile`, `.dockerignore`, `render.yaml`. Done by Umar Hayat Ali.
 
