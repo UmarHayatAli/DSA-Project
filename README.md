@@ -64,7 +64,7 @@ Everything above is done and merged into `main`. **Only these parts are left:**
 | # | Part | What is needed | Course requirement | Member |
 |---|---|---|---|---|
 | 1 | **Adding documents** | ✅ Done (section 12): `build/add_cases` and the server's `POST /api/add` add `.jsonl`, `.json` or plain-text cases through an added barrel (200 cases in 0.44 s on the sample); added cases are searched, suggested and shown like built ones. Left (web page, optional): a form that sends a case to `/api/add` | Indexed in under 1 minute, search keeps working | Tahreem Zafar |
-| 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a small index to ship (the full index is about 1.4 GB; the free Render plan has 512 MB RAM, the server uses far less than that); a page on Render | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
+| 2 | **Deployment** | A `Dockerfile` that builds the programs and starts `build/server` (it already reads the `PORT` variable); a page on Render. **Index package ✅ done (section 13):** the full index as one 568 MB package in the GitHub Release `index-v1` (12 parts of 50 MB, joined by one `curl` command); the server needs 207 MB RAM with it at most (Render free plan: 512 MB) | Docker on Render | M. Aizaz Wajid, Umar Hayat Ali, Tahreem Zafar (see [below](#who-does-what-deployment)) |
 | 3 | **Similar-words switch in the web page** | A checkbox next to the search box that adds `&semantic=1` to `/api/search` and shows the added words (the API already does this) | Semantic search usable from the UI | not taken yet |
 | 4 | **Final check and viva** | Build everything from a fresh clone, run all tests and the full build, update this README, prepare the report and the demo | 2 GB RAM limit, 20+ commits from every member | everyone |
 
@@ -79,7 +79,7 @@ Viva: **18 Dec**.
 
 | Member | Part | Why | Done when |
 |---|---|---|---|
-| **M. Aizaz Wajid** | **Index for deployment.** A script that builds the chosen index (full or a subset) together with `vectors.bin`, packs it, and uploads it somewhere the build can download it (e.g. a GitHub Release). Measures its size and the server's memory with it. | Wrote `download_dataset.py`, `download_glove.py` and semantic search | One command makes the index package; size and RAM measured |
+| **M. Aizaz Wajid** | **Index for deployment.** A script that builds the chosen index (full or a subset) together with `vectors.bin`, packs it, and uploads it somewhere the build can download it (e.g. a GitHub Release). Measures its size and the server's memory with it. | Wrote `download_dataset.py`, `download_glove.py` and semantic search | ✅ Done (section 13): `python scripts/pack_index.py` makes, checks and (with `--upload`) uploads the package; 568 MB packed, server at most 207 MB RAM; uploaded as release `index-v1` (12 parts, checksums checked) |
 | **Umar Hayat Ali** | **Docker and Render.** A `Dockerfile` that compiles on Linux (g++, CMake, Ninja), downloads Aizaz's index package and starts `build/server` with Render's `PORT`. A `render.yaml`, and a health check on `/api/health`. | Built the server, the web page and the `PORT` support | The page runs on a Render URL |
 | **Tahreem Zafar** | **Checks and the final run.** Build from a fresh clone on Linux (in Docker) and run all 11 test programs there. Confirm the 2 GB limit is met and memory fits Render. Set `ADD_TOKEN` as a Render secret and test `/api/add` online. Decide what happens to added cases on restart (persistent disk, or note it as a limit). Write the README "Deployment" section. | Built adding documents and `/api/add`, which deployment affects | Tests pass on Linux; README explains deploying and its limits |
 
@@ -337,6 +337,7 @@ Git rules:
 | `cannot listen on port 8080` | Another program (or an old `server`) uses the port. Stop it, or give another port: `build/server index_sample 8090`. |
 | `semantic search is off: no vectors.bin` | Run `python scripts/download_glove.py index` (Step 8). |
 | `vectors.bin: made for another lexicon` | The index was built again: run `python scripts/download_glove.py index` again (no new download). |
+| `ERROR: no GitHub token` (pack_index.py --upload) | Make a token (see section 13) and set it: `$env:GITHUB_TOKEN = "<token>"`, in the same terminal. |
 | `added.bin was made for another index` or `... is in the lexicon but in no barrel` | An index folder with added cases is mixed with files of another build. Build the index again (Step 5 / 7), then add the cases again from `added.jsonl`. |
 
 ### Project structure
@@ -351,6 +352,7 @@ DSA-Project/
     check_download.py       shows if the download is running, paused or finished
     test_one_volume.py      quick check that one volume can be downloaded
     download_glove.py       downloads the GloVe word vectors, writes index/vectors.bin
+    pack_index.py           makes, checks and uploads the index package for deployment
   include/                C++ header files
     binary_io.h             helpers to write/read numbers in binary files
     docindex.h              document index
@@ -389,6 +391,7 @@ DSA-Project/
   index/                  (not in Git) index files of the full dataset (+ vectors.bin)
   index_sample/           (not in Git) index files of the sample
   build/                  (not in Git) compiled programs
+  deploy/                 (not in Git) index packages made by pack_index.py
 ```
 
 ---
@@ -1419,6 +1422,129 @@ Code: `/api/add` and `readCase` in `src/server_main.cpp`. Done by Tahreem Zafar.
 **Not done yet (web page):** a form that sends a case to `/api/add`. Note for deployment: on
 Render's free plan the disk is reset when the server restarts, so cases added there are lost
 unless the index is on a persistent disk.
+
+## 13. Deployment: the index package
+
+**What it is:** the index the deployed server uses, as **one package to download**. The
+Docker build on Render (Umar Hayat Ali) downloads and unpacks it, so it does not need the
+745 MB dataset, the GloVe download or the 2-minute index build. One command makes it:
+
+```
+python scripts/pack_index.py --upload index-v1
+```
+
+The package is in the GitHub Release
+[`index-v1`](https://github.com/UmarHayatAli/DSA-Project/releases/tag/index-v1), in
+12 parts of 50 MB (`caselaw-index-full.tar.gz.000` ... `.011`), because GitHub cannot
+continue a broken upload (see step 6). `curl` downloads the parts one after the other into
+one file, which is then exactly `caselaw-index-full.tar.gz`:
+
+```
+curl -fL "https://github.com/UmarHayatAli/DSA-Project/releases/download/index-v1/caselaw-index-full.tar.gz.[000-011]" > caselaw-index-full.tar.gz
+SHA-256 of the joined file: c754e0629bb932ed70125346e3020956079f542ed3142fa4332f2f696e5cc4b4
+```
+
+Unpacked in the project folder it gives `index/` and `data/cases.jsonl`, exactly the paths
+the server reads by default, so the server starts with `build/server index` (the port comes
+from Render's `PORT` variable). For example, in a Dockerfile (Linux):
+
+```
+RUN curl -fL "https://github.com/UmarHayatAli/DSA-Project/releases/download/index-v1/caselaw-index-full.tar.gz.[000-011]" > /tmp/index.tar.gz \
+ && echo "c754e0629bb932ed70125346e3020956079f542ed3142fa4332f2f696e5cc4b4  /tmp/index.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/index.tar.gz && rm /tmp/index.tar.gz
+CMD ["build/server", "index"]
+```
+
+**How it is done:** `scripts/pack_index.py` (Python standard library only) in 6 steps:
+
+1. **Cases:** the full dataset (`data/cases.jsonl`), the first N cases (`--cases N`, written
+   to their own file: the document index stores where each case is in **that** file, so the
+   package must ship the same file), or the 200-case sample (`--sample`).
+2. **Index:** `build/build_index` builds it with the current code into `deploy/work/index`,
+   so the package always matches the server. All 5 `CHECK OK` lines are required.
+3. **Word vectors:** `download_glove.py` adds `vectors.bin` (the GloVe file is downloaded
+   only the first time).
+4. **Pack only what the server reads.** `SearchEngine::open` reads the lexicon, the document
+   index, the barrel table, the 20 barrels and `vectors.bin`; the server also reads
+   `data/cases.jsonl` for snippets and whole cases. `forward.bin`, `inverted.bin`, their
+   offset tables and the `.txt` files are only needed to **build** the index, so they are
+   left out (1.3 GB less). The files go into `deploy/caselaw-index-full.tar.gz` (gzip,
+   readable by `tar` on Linux and Windows), with `index/PACKAGE.txt` (number of cases,
+   date, code commit) and a `.sha256` file with the checksum.
+5. **Check it like the deployment will:** compare the checksum, unpack the package into an
+   **empty** folder (`deploy/check`), start `build/server index` there (so only files from
+   the package are used), send 8 real requests and read the server's memory from the
+   operating system (Windows: peak working set; Linux: `VmHWM` in `/proc`). It fails if a
+   request fails or if the server needs more than 80% of Render's 512 MB.
+6. **Upload** (only with `--upload TAG`): makes the GitHub Release `TAG` if it does not
+   exist and uploads the package through the GitHub API in **parts of 50 MB**, read straight
+   from the package file, plus the `.sha256` of the whole package. On our line (0.3 MB/s)
+   568 MB take about 30 minutes, and GitHub cannot continue an upload that breaks off, so
+   a part GitHub already has (same size and SHA-256) is skipped: running the same command
+   again after an interruption only sends the missing parts. At the end it writes the
+   `curl` command and the checksum into the release text. It needs a GitHub token with
+   write access to this repository: Settings → Developer settings → Fine-grained tokens,
+   this repository, *Contents: Read and write*, then `$env:GITHUB_TOKEN = "<token>"` in
+   PowerShell. The token is never printed. (It also works with a logged-in `gh` program.)
+
+Code: `scripts/pack_index.py`, `deploy/` in `.gitignore`. Done by M. Aizaz Wajid.
+
+**Commands:**
+
+```
+python scripts/pack_index.py --sample          200 cases: about 30 s, an 8.5 MB package
+python scripts/pack_index.py                   full dataset: about 10 minutes
+python scripts/pack_index.py --cases 10000     only the first 10,000 cases
+python scripts/pack_index.py --check deploy/caselaw-index-full.tar.gz   only step 5
+add --upload index-v1 to upload the package (step 6)
+python scripts/pack_index.py --check deploy/caselaw-index-full.tar.gz --no-check --upload index-v1
+                                               only upload a package made before (or continue an upload)
+```
+
+The upload was first tested against a small copy of the GitHub API on this laptop: the
+sample package in 1 MB parts, with three uploads broken off half way. The script gave up on
+that part with "run the same command again"; the second run skipped the parts already
+there, finished the rest, and the parts joined by `curl` had the package's SHA-256. Then
+it was used for the real release.
+
+**Checked after the upload:** GitHub computes its own SHA-256 of every uploaded file; for
+all 12 parts it is the same as for the same 50 MB of the local package, and the release
+has no other files. Then, without a token (like the Docker build), `curl` downloaded
+parts `[010-011]` through the public link and joined them: the 68,371,055 bytes are
+exactly the end of the local package, and `caselaw-index-full.tar.gz.sha256` gives the
+checksum above. (Our home line downloads from GitHub at only 0.09 MB/s, so the whole
+package was not downloaded again here; Render's servers download much faster.)
+
+**Result** (full dataset, measured on our laptop):
+
+| | |
+|---|---|
+| Package (`caselaw-index-full.tar.gz`) | **568.4 MB** packed; 1,476 MB unpacked in 26 files |
+| In the package | 696 MB index files (barrels 650 MB, `vectors.bin` 35 MB, lexicon, document index) + 780 MB `cases.jsonl` |
+| Left out | 1,312 MB (forward and inverted index, `.txt` files) |
+| Making it | build 100 s, vectors about 30 s, packing about 7 min (gzip in Python) |
+| Unpacking it | about 30-40 s |
+| Upload to GitHub | 28 min for the 12 parts (0.30 MB/s on our line), no part had to be sent again |
+
+The server started from the unpacked package (step 5):
+
+| Request | Answer | Time |
+|---|---|---|
+| `/api/health` | 54,359 cases, 221,742 words | 76 ms (first request) |
+| `/api/suggest?q=negl` | negligence, negligent, neglect, ... | 1 ms |
+| `/api/search?q=negligence` | 6,635 cases | 25 ms |
+| `/api/search?q=negligence&semantic=1` | 7,266 cases, added "negligent" | 26 ms |
+| `/api/search?q=the of to and in` (heaviest) | 54,119 cases | 820 ms |
+| `/api/case/0`, `/api/stats`, the web page | all 200 | 1-26 ms |
+
+| Server memory (RAM) | |
+|---|---|
+| After loading the index (1.5 s) | **128 MB** |
+| Peak, after all requests (the heaviest search) | **207 MB** |
+| Render free plan / course limit | 512 MB / 2 GB |
+
+So the **full** index fits the free plan with about 300 MB to spare; no smaller subset is
+needed. The memory was measured on Windows; Tahreem Zafar checks it again on Linux in Docker.
 
 ## Whole build on the full dataset (measured)
 
