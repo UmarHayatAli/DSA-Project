@@ -1,0 +1,11 @@
+# Not sent to Docker: the image downloads the index itself.
+.git
+.vscode
+build
+data
+deploy
+index
+index_sample
+sample
+scripts
+*.md
