@@ -50,6 +50,10 @@ bool SearchEngine::open(const std::string& indexDir, std::string& error) {
         }
     }
     dir_ = indexDir;
+    if (!loadHotLists(HOT_LIST_BYTES)) {
+        error = "cannot read the barrels in " + indexDir;
+        return false;
+    }
 
     computeStats();
     trie_.build(lexicon_);   // for autocomplete
@@ -94,6 +98,38 @@ bool SearchEngine::readList(uint32_t wordID, PostingList& list) {
         list.docs.insert(list.docs.end(), more->docs.begin(), more->docs.end());
     }
     return true;
+}
+
+bool SearchEngine::loadHotLists(size_t maxBytes) {
+    hot_.clear();
+    hotIndex_.assign(barrels_.size(), NO_HOT);
+    hotCount_ = hotBytes_ = 0;
+    // Words of the barrels, most common (highest df) first.
+    std::vector<uint32_t> ids(barrels_.size());
+    for (uint32_t w = 0; w < ids.size(); w++) ids[w] = w;
+    std::sort(ids.begin(), ids.end(), [this](uint32_t a, uint32_t b) {
+        return lexicon_.get(a).df > lexicon_.get(b).df;
+    });
+    for (uint32_t w : ids) {
+        // Bytes in RAM: each posting (docID + its hit vector) and its hits.
+        size_t bytes = sizeof(PostingList);
+        PostingList list;
+        if (!barrels_.read(w, list)) return false;
+        for (const Posting& p : list.docs) bytes += sizeof(Posting) + p.hits.capacity() * sizeof(uint32_t);
+        if (hotBytes_ + bytes > maxBytes) break;   // the next words are rarer: stop here
+        hotIndex_[w] = static_cast<uint32_t>(hot_.size());
+        hot_.push_back(std::move(list));
+        hotBytes_ += bytes;
+    }
+    hotCount_ = hot_.size();
+    return true;
+}
+
+const PostingList* SearchEngine::listOf(uint32_t wordID, PostingList& scratch) {
+    if (wordID < hotIndex_.size() && hotIndex_[wordID] != NO_HOT && !added_.find(wordID)) {
+        return &hot_[hotIndex_[wordID]];   // in RAM: no disk read, no copy
+    }
+    return readList(wordID, scratch) ? &scratch : nullptr;
 }
 
 bool SearchEngine::addCases(const std::vector<nlohmann::json>& cases, AddResult& result,
@@ -289,14 +325,14 @@ struct GroupList {
 };
 
 // Merge the (docID-sorted) lists of the words `terms` into one GroupList.
-void mergeGroup(const std::vector<uint32_t>& terms, const std::vector<PostingList>& lists,
+void mergeGroup(const std::vector<uint32_t>& terms, const std::vector<const PostingList*>& lists,
                 GroupList& out) {
     std::vector<size_t> at(terms.size(), 0);
     while (true) {
         uint32_t next = UINT32_MAX;
         bool any = false;
         for (size_t i = 0; i < terms.size(); i++) {
-            const std::vector<Posting>& docs = lists[terms[i]].docs;
+            const std::vector<Posting>& docs = lists[terms[i]]->docs;
             if (at[i] < docs.size()) {
                 any = true;
                 next = std::min(next, docs[at[i]].docID);
@@ -306,7 +342,7 @@ void mergeGroup(const std::vector<uint32_t>& terms, const std::vector<PostingLis
         out.first.push_back(static_cast<uint32_t>(out.entries.size()));
         out.docIDs.push_back(next);
         for (size_t i = 0; i < terms.size(); i++) {
-            const std::vector<Posting>& docs = lists[terms[i]].docs;
+            const std::vector<Posting>& docs = lists[terms[i]]->docs;
             if (at[i] < docs.size() && docs[at[i]].docID == next) {
                 out.entries.push_back({terms[i], static_cast<uint32_t>(at[i])});
                 at[i]++;
@@ -370,9 +406,12 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults, 
     }
 
     // 4. Read the list of every word; merge each group's lists into one.
-    std::vector<PostingList> lists(termWord.size());
+    //    Common words come from the hot lists in RAM; the rest from the barrels.
+    std::vector<PostingList> scratch(termWord.size());
+    std::vector<const PostingList*> lists(termWord.size());
     for (size_t t = 0; t < termWord.size(); t++) {
-        if (!readList(termWord[t], lists[t])) return finish();
+        lists[t] = listOf(termWord[t], scratch[t]);
+        if (!lists[t]) return finish();
     }
     std::vector<GroupList> groups(m);
     for (size_t g = 0; g < m; g++) mergeGroup(groupTerms[g], lists, groups[g]);
@@ -429,7 +468,7 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults, 
             const uint32_t from = group.first[cand[i]], to = group.first[cand[i] + 1];
             for (uint32_t e = from; e < to; e++) {
                 const uint32_t t = group.entries[e].first;
-                const std::vector<uint32_t>& hits = lists[t].docs[group.entries[e].second].hits;
+                const std::vector<uint32_t>& hits = lists[t]->docs[group.entries[e].second].hits;
                 double tf = 0;
                 for (uint32_t h : hits) tf += hitInTitle(h) ? TITLE_WEIGHT : 1.0;
                 relevance += termWeight[t] * idf[t] * tf * (BM25_K1 + 1) /
@@ -437,14 +476,14 @@ SearchResults SearchEngine::search(const std::string& query, size_t maxResults, 
                 firstPosition = std::min(firstPosition, hitPosition(hits.front()));
             }
             if (to - from == 1) {
-                hitLists[i] = &lists[group.entries[from].first].docs[group.entries[from].second].hits;
+                hitLists[i] = &lists[group.entries[from].first]->docs[group.entries[from].second].hits;
             } else {
                 // Several words of the group are in the case: all their hits,
                 // by position (a hit keeps its position in the high bits).
                 groupHits[i].clear();
                 for (uint32_t e = from; e < to; e++) {
                     const std::vector<uint32_t>& hits =
-                        lists[group.entries[e].first].docs[group.entries[e].second].hits;
+                        lists[group.entries[e].first]->docs[group.entries[e].second].hits;
                     groupHits[i].insert(groupHits[i].end(), hits.begin(), hits.end());
                 }
                 std::sort(groupHits[i].begin(), groupHits[i].end());

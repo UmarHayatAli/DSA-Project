@@ -238,7 +238,9 @@ int main(int argc, char* argv[]) {
     const double loadMs = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - start).count();
     std::cout << "loaded " << engine.docs().size() << " cases, " << engine.lexicon().size()
-              << " words in " << static_cast<long>(loadMs) << " ms\n";
+              << " words in " << static_cast<long>(loadMs) << " ms; lists of the "
+              << engine.hotWords() << " most common words in RAM ("
+              << engine.hotBytes() / (1024 * 1024) << " MB)\n";
 
     httplib::Server server;
 

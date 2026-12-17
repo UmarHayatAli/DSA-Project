@@ -83,7 +83,9 @@ int main(int argc, char* argv[]) {
     double loadMs = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - start).count();
     std::cout << "loaded " << engine.docs().size() << " cases, " << engine.lexicon().size()
-              << " words in " << std::fixed << std::setprecision(0) << loadMs << " ms\n";
+              << " words in " << std::fixed << std::setprecision(0) << loadMs << " ms; lists of the "
+              << engine.hotWords() << " most common words in RAM ("
+              << engine.hotBytes() / (1024 * 1024) << " MB)\n";
     if (semantic && !engine.hasVectors()) {
         std::cout << "semantic search is off: no vectors.bin in " << argv[1]
                   << " (run: python scripts/download_glove.py " << argv[1] << ")\n";

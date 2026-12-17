@@ -239,6 +239,34 @@ int main() {
     check("autocomplete: the trie holds every lexicon word",
           engine.trie().wordCount() == engine.lexicon().size() && engine.trie().contains("bailment"));
 
+    // Hot lists: the most common words' lists are kept in RAM; results must
+    // be exactly the same as when every list is read from the barrels.
+    {
+        check("hot lists: open() keeps every list of this small index in RAM",
+              engine.hotWords() == engine.lexicon().size() && engine.hotBytes() > 0);
+        const std::vector<std::string> queries = {"fraud", "theft", "lease", "and", "breach lease",
+                                                  "trespass and fraud", "zebra", "bailment"};
+        std::vector<SearchResults> inRam;
+        for (const std::string& q : queries) inRam.push_back(engine.search(q, 10));
+        check("hot lists: a budget of 0 keeps none in RAM",
+              engine.loadHotLists(0) && engine.hotWords() == 0 && engine.hotBytes() == 0);
+        bool same = true;
+        for (size_t i = 0; i < queries.size(); i++) {
+            SearchResults fromDisk = engine.search(queries[i], 10);
+            same = same && ids(fromDisk) == ids(inRam[i]) && fromDisk.totalMatches == inRam[i].totalMatches;
+            for (size_t k = 0; same && k < fromDisk.top.size(); k++) {
+                same = std::fabs(fromDisk.top[k].score - inRam[i].top[k].score) < 1e-9;
+            }
+        }
+        check("hot lists: same cases, order and scores as reading from disk", same);
+        engine.loadHotLists(1);
+        check("hot lists: a budget too small for any list keeps none", engine.hotWords() == 0);
+        check("hot lists: restored with the full budget",
+              engine.loadHotLists(HOT_LIST_BYTES) && engine.hotWords() == engine.lexicon().size());
+        check("hot lists: results unchanged after restoring",
+              ids(engine.search("theft")) == ids(inRam[1]));
+    }
+
     // suggestLastWord(): the words of complete() with their df (used by /api/suggest).
     {
         size_t start = 99;

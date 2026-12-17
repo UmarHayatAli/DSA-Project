@@ -64,6 +64,14 @@
 //     for built ones),
 //   - the trie, the average case length and the year range are updated.
 // search() reads every word's list from its barrel AND the added barrel.
+//
+// HOT LISTS (a cache in RAM): the lists of the most common words ("the",
+// "of", "and", ...) are the longest (36 MB for "the") and the most searched,
+// so reading them from disk is the slowest part of a search, worst on a slow
+// cloud disk. open() therefore keeps the lists of the words with the highest
+// df in memory (at most HOT_LIST_BYTES), and search() uses them directly,
+// without reading or copying. Every other word is still read from its barrel.
+// The added barrel is still read for every word, hot or not.
 // ---------------------------------------------------------------
 #pragma once
 
@@ -89,6 +97,9 @@ const double RECENT_WEIGHT = 0.2;      // newest case: + 0.2
 const double SUPREME_WEIGHT = 0.1;     // Supreme Court: + 0.1
 
 // Semantic search (see above).
+// Hot lists kept in RAM by open(): the most common words, up to this many bytes.
+const size_t HOT_LIST_BYTES = 150u << 20;   // 150 MB
+
 const size_t SEMANTIC_EXTRA_WORDS = 3;         // similar words added per query word
 const double SEMANTIC_MIN_SIMILARITY = 0.7;    // cosine needed to be added (0.6 added noise)
 const double SEMANTIC_WEIGHT = 0.5;            // a similar word's hit: 0.5 x similarity
@@ -182,11 +193,20 @@ public:
     const Trie& trie() const { return trie_; }
     const WordVectors& vectors() const { return vectors_; }
     bool hasVectors() const { return vectors_.size() > 0; }
+    // Number of words whose list is kept in RAM, and their size in bytes.
+    size_t hotWords() const { return hotCount_; }
+    size_t hotBytes() const { return hotBytes_; }
+    // Keep the lists of the most common words in RAM, at most maxBytes
+    // (open() does this with HOT_LIST_BYTES; 0 = read every list from disk).
+    bool loadHotLists(size_t maxBytes);
 
 private:
     double metadataFactor(uint32_t docID) const;
     // A word's list: from its barrel (built cases) plus the added barrel.
     bool readList(uint32_t wordID, PostingList& list);
+    // A word's list without copying: its hot list if it has one (and no added
+    // cases), else read into `scratch`. Returns nullptr if reading fails.
+    const PostingList* listOf(uint32_t wordID, PostingList& scratch);
     // Average case length, year range and the semantic df limit, from docs_.
     void computeStats();
 
@@ -194,6 +214,10 @@ private:
     DocIndex docs_;
     BarrelReader barrels_;
     AddedBarrel added_;        // lists of the cases added after build_index
+    std::vector<PostingList> hot_;        // lists of the most common words, in RAM
+    std::vector<uint32_t> hotIndex_;      // hotIndex_[wordID] = its place in hot_, or NO_HOT
+    size_t hotCount_ = 0, hotBytes_ = 0;
+    static constexpr uint32_t NO_HOT = UINT32_MAX;
     std::string dir_;          // the open index folder (addCases writes there)
     Trie trie_;               // every lexicon word, for complete()
     WordVectors vectors_;      // GloVe vectors of lexicon words (may be empty)
