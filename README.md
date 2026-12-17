@@ -909,6 +909,21 @@ Switching off any one rule (setting its weight to 0) makes its test fail.
 
 Loading the index at the start takes about 0.1 s. Times change by a few ms between runs.
 
+**Hot lists (cache in RAM):** the lists of the most common words are the longest ("the" is
+36 MB) and are in almost every query, so reading them from disk was the slowest part of a
+search, worst on the slow disk of the live site. `open()` now keeps the lists of the most
+common words in RAM, as many as fit in 150 MB (`HOT_LIST_BYTES`; on the full dataset the 15
+most common words), and `search()` uses them without reading or copying. Every other word is
+still read from its barrel, and the added barrel is still read for every word. The results
+are exactly the same (unit tests compare every case and score with and without hot lists).
+
+| Query (full dataset) | Before | With hot lists |
+|---|---|---|
+| negligence | 12 ms | 7 ms |
+| breach of contract | 61 ms | 11 ms |
+| the of to and in | 577 ms | 200-245 ms |
+| Server memory, peak | 198 MB | 294 MB (limit 2 GB) |
+
 ## 9. Autocomplete
 
 **What it is:** suggests how to finish the word being typed, the most frequent words first.
